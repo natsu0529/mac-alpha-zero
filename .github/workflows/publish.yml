@@ -32,11 +32,14 @@ jobs:
           uv build --wheel
           uvx --from wheel wheel tags --remove --platform-tag macosx_14_0_arm64 dist/*.whl
       - name: Install the wheel in a fresh environment
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           uv venv "$RUNNER_TEMP/wheel-test" --python 3.13
           uv pip install --python "$RUNNER_TEMP/wheel-test/bin/python" dist/*.whl
           cd "$RUNNER_TEMP"
           wheel-test/bin/python -c 'from mac_alpha_zero import games; assert games.Othello().num_actions == 65'
+          test "$(wheel-test/bin/mac-alpha-zero --version)" = "mac-alpha-zero ${RELEASE_TAG#v}"
       - uses: actions/upload-artifact@v4
         with:
           name: wheel

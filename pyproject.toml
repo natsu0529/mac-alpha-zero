@@ -1,6 +1,6 @@
 [project]
 name = "mac-alpha-zero"
-version = "0.1.0"
+version = "0.1.1"
 description = "AlphaZero-style self-play training that runs end to end on your Mac. Batched MCTS + Gumbel AlphaZero on MLX."
 readme = "README.md"
 license = "MIT"
@@ -10,6 +10,13 @@ dependencies = [
     "mlx>=0.32.4",
     "numpy>=1.26",
 ]
+
+[project.scripts]
+mac-alpha-zero = "mac_alpha_zero.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/natsu0529/mac-alpha-zero"
+Issues = "https://github.com/natsu0529/mac-alpha-zero/issues"
 
 [dependency-groups]
 bench = [
