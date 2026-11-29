@@ -308,6 +308,8 @@ Status (2026-11-22): the bitboard environment is done and matches the reference 
 
 **GitHub release.** [v0.1.0](https://github.com/natsu0529/mac-alpha-zero/releases/tag/v0.1.0) distributes the code and the constant-rate Othello weights used in the README game. [Download, play and reproduce the 100-game Edax match](README.md#play-the-pretrained-othello-agent). The release itself was tracked in [#12](https://github.com/natsu0529/mac-alpha-zero/issues/12). Launch write-ups and posts are tracked in [#30](https://github.com/natsu0529/mac-alpha-zero/issues/30).
 
+**Before the launch.** The launch waits for four pieces, in order: playing the released agent with one command, `uvx mac-alpha-zero play othello` ([#36](https://github.com/natsu0529/mac-alpha-zero/issues/36), v0.1.1); one night of Othello training measured against Edax levels 1–5 ([#37](https://github.com/natsu0529/mac-alpha-zero/issues/37)); a tutorial for adding your own game ([#38](https://github.com/natsu0529/mac-alpha-zero/issues/38)); and a README whose first screen shows how to try it and the headline result ([#39](https://github.com/natsu0529/mac-alpha-zero/issues/39)). Chess ([#40](https://github.com/natsu0529/mac-alpha-zero/issues/40)) is the second launch.
+
 ### M2 — Chess (v0.2)
 
 - Move generation validated by perft. Decide between a CPU implementation (Rust/C++, zero-copy into MLX) and a GPU one based on profiling.
