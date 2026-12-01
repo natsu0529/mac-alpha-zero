@@ -12,7 +12,7 @@ Play the agent from the GIF in your terminal on an Apple Silicon Mac with [uv](h
 
 - **One night on one Mac.** Trained from scratch for 8 hours on an M5, the Othello agent beats Edax level 4 (0.735 over 100 games) and scores just above even against level 5 (0.573 over 200) at 512 simulations per move. [Results](#one-night-of-othello-training)
 - **Faster search than mctx on a Mac.** With a network at every leaf, from batch 64 up, batched search with fused Metal kernels runs 2.3–3.2× faster than [mctx](https://github.com/google-deepmind/mctx) on the CPU and 3.6–4.4× faster than mctx on the Mac GPU. [Benchmark](#search-speed)
-- **Bring your own game.** A game supplies batched rules and an observation encoding. Search, self-play and training stay the same. [The game interface](src/mac_alpha_zero/games/base.py)
+- **Bring your own game.** A game supplies batched rules and an observation encoding. Search, self-play and training stay the same. The [tutorial](docs/custom-game.md) adds tic-tac-toe in one file and trains it in three minutes to draw every game against perfect play.
 
 > **Status: alpha.** Self-play training runs end to end for Connect4 and Othello. The API is still evolving. Milestones and every measurement so far are in [ROADMAP.md](ROADMAP.md).
 
@@ -165,7 +165,7 @@ Working now:
 - Fused Metal kernels for tree descent and backup.
 - Self-play, replay buffer, training loop with resume, and arena matches against fixed opponents (random, rollout MCTS, Edax).
 - Anchored Elo ratings from Othello evaluation logs and optional matches between saved checkpoints.
-- A small environment interface: bring your own game by supplying batched rules and an observation encoding.
+- A small environment interface: bring your own game by supplying batched rules and an observation encoding. [Tutorial](docs/custom-game.md).
 
 Planned:
 
