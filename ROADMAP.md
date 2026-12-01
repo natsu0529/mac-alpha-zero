@@ -276,6 +276,50 @@ At 128 evaluation simulations the 500k buffer led the control by half a point ov
 
 We retain the Othello defaults of **4 blocks × 64 channels, 200k replay entries and 32 self-play simulations**. The larger buffer's narrow lead reversed on fresh openings and it used more memory. The larger network and deeper self-play searches also completed fewer games in the hour and scored lower on the primary comparison. This decision covers these three parameters at the one-hour budget with a single training seed.
 
+## One night of Othello training
+
+On November 30, 2026, one Othello agent trained for 480 training minutes on the same 24 GB M5 with MLX 0.32.4, at commit `0c4df0a` ([#37](https://github.com/natsu0529/mac-alpha-zero/issues/37)). The training code is unchanged since the two-hour runs at `5d22b64`, and so are the settings: seed 0, the eight board symmetries, a 4-block 64-channel ResNet, a 200k replay buffer, 256 parallel games, 32 Gumbel simulations with PUCT below the root and a constant learning rate of 0.002. Only the length and the evaluation changed: it evaluated every 200 iterations against Edax levels 1–5 instead of every 50 against levels 1–3. The Mac ran on AC power with the lid open under `caffeinate -is`.
+
+```sh
+uv run python examples/train_othello.py --minutes 480 --symmetries --seed 0 --save-eval-weights --edax-levels 1 2 3 4 5 --eval-every 200 --checkpoint checkpoints/night-8h.safetensors
+uv run python benchmarks/edax_match.py --checkpoint checkpoints/night-8h.safetensors --games 100 --seed 0 --opening-plies 6 --levels 1 2 3 4 5 --simulations 32 128 512
+```
+
+| Training run | Self-play + updates | Wall time including evaluations and saves | Self-play games | Training process peak footprint |
+|---|---:|---:|---:|---:|
+| Symmetries, 2 hours (Nov 22) | 120.0 min | 148.6 min | 78,809 | 1,816,888,208 bytes (1.692 GiB) |
+| Symmetries, 8 hours (Nov 30) | 480.0 min | 529.0 min | 313,084 | 1,833,665,616 bytes (1.708 GiB) |
+
+Each cell gives the Edax 4.6 score over 100 games with opening seed 0 (50 six-ply openings, both colors), then wins-draws-losses. The two-hour agent is the v0.1.0 release, rerun here at levels 3–5 with the same openings; its level 1–2 scores are from November 22.
+
+| Agent | Level 1 | Level 2 | Level 3 | Level 4 | Level 5 |
+|---|---:|---:|---:|---:|---:|
+| 2 h, policy only | 0.715 | 0.270 | 0.120 (12-0-88) | 0.025 (2-1-97) | 0.020 (2-0-98) |
+| 8 h, policy only | 0.760 (75-2-23) | 0.365 (35-3-62) | 0.190 (18-2-80) | 0.125 (12-1-87) | 0.035 (3-1-96) |
+| 2 h, search, 32 sims | 0.905 | 0.605 | 0.455 (43-5-52) | 0.175 (16-3-81) | 0.105 (9-3-88) |
+| 8 h, search, 32 sims | 0.985 (98-1-1) | 0.780 (75-6-19) | 0.570 (55-4-41) | 0.300 (27-6-67) | 0.140 (13-2-85) |
+| 2 h, search, 128 sims | 0.990 | 0.820 | 0.600 (57-6-37) | 0.500 (48-4-48) | 0.275 (25-5-70) |
+| 8 h, search, 128 sims | 1.000 (100-0-0) | 0.920 (91-2-7) | 0.680 (65-6-29) | 0.485 (42-13-45) | 0.380 (37-2-61) |
+| 2 h, search, 512 sims | 1.000 | 0.960 | 0.870 (87-0-13) | 0.625 (59-7-34) | 0.480 (44-8-48) |
+| 8 h, search, 512 sims | 0.990 (99-0-1) | 0.985 (98-1-1) | 0.880 (87-2-11) | 0.735 (72-3-25) | 0.555 (55-1-44) |
+
+On 50 fresh paired openings (`--seed 1 --search-only --levels 3 4 5`), the 8-hour agent scored:
+
+| Search | Level 3 | Level 4 | Level 5 |
+|---|---:|---:|---:|
+| 32 sims | 0.525 (51-3-46) | 0.240 (21-6-73) | 0.195 (18-3-79) |
+| 128 sims | 0.770 (76-2-22) | 0.570 (53-8-39) | 0.375 (35-5-60) |
+| 512 sims | 0.900 (89-2-9) | 0.735 (72-3-25) | 0.590 (57-4-39) |
+
+- **What one night buys.** At 512 simulations per move the 8-hour agent beats level 4 (0.735 on both opening sets) and scores just above even against level 5 (114.5 of 200 points over both sets, 0.573). At 32 simulations it beats level 3 on both sets (0.570 and 0.525). Against the two-hour agent on the same openings it scored higher in 18 of the 20 cells, by up to 0.175 (level 2 at 32 simulations: 0.605 → 0.780). The gains were largest at 32 simulations. At 128 simulations against level 4 the two agents were level (0.500 and 0.485), and at 512 against level 1 both were near 1.0.
+- **Most of the gain comes early.** The fitted Elo (Edax level 1 fixed at 0, same method as above) reached +326 after 1.1 training hours and +383 after 3.2. From 4.9 hours on it stayed between +377 and +428 and ended at +404. The last three hours added nothing measurable with these settings. The loss kept falling (1.98 at 200 iterations, 1.42 at the end), so the plateau is in strength, not in fitting. These ratings use levels 1–5 and are not directly comparable to the two-hour ratings, which use levels 1–3.
+- **Throughput.** Self-play ran at 16.4 games per second over the run. Two 200-iteration windows (1,000–1,200 and 3,200–3,400) took 27.9 and 27.0 training minutes instead of the usual 19.6–20.0. We did not record what else ran on the Mac at those times.
+- **Strength against compute.** Edax at these levels searches only a few plies per move, while 512 Gumbel simulations per move are far more network work. The comparison is about playing strength reached by a single Mac, not search efficiency.
+
+The [strength curve](docs/othello-sym-8h-strength.png) shows all 25 checks and the fitted Elo. The [evaluation log](benchmarks/data/othello/sym-8h.log.jsonl) is archived. SHA-256 of the final weights: `490a771beb54fc5f3e7aa832ce61a78863721e3b6baa00ef6434a680a37ef993`.
+
+**Next.** More hours at the current settings are not worth another night. The next comparison should change what limits the plateau: a larger network or a decaying learning rate over the long budget, at equal training time.
+
 ## Milestones
 
 Each milestone ends with a go/no-go check and something written up. Weeks are targets, not promises.
