@@ -84,8 +84,8 @@ def test_fetch_rejects_a_download_with_the_wrong_hash(release, tmp_path):
 
 
 def test_released_weights_are_pinned():
-    assert pretrained.OTHELLO.url.endswith("/v0.1.0/othello.safetensors")
-    assert pretrained.OTHELLO.sha256.startswith("7f9d0a67")
+    assert pretrained.OTHELLO.url.endswith("/v0.1.2/othello.safetensors")
+    assert pretrained.OTHELLO.sha256.startswith("490a771b")
 
 
 def test_cli_plays_a_full_game_with_local_weights(tmp_path, monkeypatch, capsys):

@@ -8,13 +8,13 @@
 
 After two hours of self-play on an M5, the agent (black) beat Edax level 1 **36–28** in this game. After six random opening moves, the agent used 32 search simulations per move. [Game record](benchmarks/data/othello/edax-level1-game.json) · [100-game results](#results-so-far)
 
-Play that agent in your terminal on an Apple Silicon Mac with [uv](https://docs.astral.sh/uv/):
+The released agent is a separate run with the same settings, trained for one night (8 hours). Play it in your terminal on an Apple Silicon Mac with [uv](https://docs.astral.sh/uv/):
 
 ```sh
 uvx mac-alpha-zero play othello
 ```
 
-> **Status: alpha.** Self-play training runs end to end for Connect4 and Othello, and the Othello agent is measured against Edax as it trains. [v0.1.0](https://github.com/natsu0529/mac-alpha-zero/releases/tag/v0.1.0) includes the pretrained Othello weights. [Play the agent in your terminal](#play-the-pretrained-othello-agent). The API is still evolving. Milestones and every measurement so far are in [ROADMAP.md](ROADMAP.md).
+> **Status: alpha.** Self-play training runs end to end for Connect4 and Othello, and the Othello agent is measured against Edax as it trains. [v0.1.2](https://github.com/natsu0529/mac-alpha-zero/releases/tag/v0.1.2) includes the Othello weights from one night of training. [Play the agent in your terminal](#play-the-pretrained-othello-agent). The API is still evolving. Milestones and every measurement so far are in [ROADMAP.md](ROADMAP.md).
 
 ## Install the Python library
 
@@ -58,27 +58,27 @@ Weights, the replay buffer and a score log go to `checkpoints/`.
 
 ### Play the pretrained Othello agent
 
-To play the agent from the GIF on an Apple Silicon Mac, run:
+To play the released agent on an Apple Silicon Mac, run:
 
 ```sh
 uvx mac-alpha-zero play othello
 ```
 
-On first use, this downloads the 1.25 MB [v0.1.0 weights](https://github.com/natsu0529/mac-alpha-zero/releases/tag/v0.1.0) to `~/.cache/mac-alpha-zero/` and checks their SHA-256. After `pip install mac-alpha-zero`, the same command is `mac-alpha-zero play othello`.
+On first use, this downloads the 1.25 MB [v0.1.2 weights](https://github.com/natsu0529/mac-alpha-zero/releases/tag/v0.1.2) to `~/.cache/mac-alpha-zero/` and checks their SHA-256. They come from the [8-hour run](ROADMAP.md#one-night-of-othello-training). Version 0.1.1 played the two-hour weights from the game above, which stay on the [v0.1.0 release](https://github.com/natsu0529/mac-alpha-zero/releases/tag/v0.1.0). After `pip install mac-alpha-zero`, the same command is `mac-alpha-zero play othello`.
 
 You play black (`X`). Enter a listed square such as `d3`, or `q` to quit. Pass `--color white` to let the agent open and `--simulations` to change its search budget. To play your own trained agent, pass its checkpoint path, for example `mac-alpha-zero play othello checkpoints/othello.safetensors`. Both the play and benchmark commands accept `--channels` and `--blocks` for custom network shapes.
 
-To reproduce the published match against Edax 4.6 level 1, download and check the weights from the cloned repository, build Edax and run:
+To reproduce the published matches against Edax 4.6 levels 4 and 5, download and check the weights from the cloned repository, build Edax and run:
 
 ```sh
-mkdir -p checkpoints/v0.1.0
-curl -fL https://github.com/natsu0529/mac-alpha-zero/releases/download/v0.1.0/othello.safetensors -o checkpoints/v0.1.0/othello.safetensors &&
-  echo '7f9d0a671fccd67ba6ac7b29b5719a91b1d27cea216449919efcb04138f66bb6  checkpoints/v0.1.0/othello.safetensors' | shasum -a 256 -c -
+mkdir -p checkpoints/v0.1.2
+curl -fL https://github.com/natsu0529/mac-alpha-zero/releases/download/v0.1.2/othello.safetensors -o checkpoints/v0.1.2/othello.safetensors &&
+  echo '490a771beb54fc5f3e7aa832ce61a78863721e3b6baa00ef6434a680a37ef993  checkpoints/v0.1.2/othello.safetensors' | shasum -a 256 -c -
 scripts/build_edax.sh
-uv run python benchmarks/edax_match.py --checkpoint checkpoints/v0.1.0/othello.safetensors --search-only --levels 1 --games 100 --seed 0 --opening-plies 6 --simulations 32
+uv run python benchmarks/edax_match.py --checkpoint checkpoints/v0.1.2/othello.safetensors --search-only --levels 4 5 --games 100 --seed 0 --opening-plies 6 --simulations 512
 ```
 
-With 50 openings played once per color, the agent scored **0.905** (90 wins, one draw, nine losses). It uses a 4-block, 64-channel network and PUCT below the Gumbel root.
+With 50 openings played once per color and 512 simulations per move, the agent scored **0.735** against level 4 (72 wins, three draws, 25 losses) and **0.555** against level 5 (55-1-44). It uses a 4-block, 64-channel network and PUCT below the Gumbel root. The two-hour v0.1.0 weights scored 0.905 against level 1 at 32 simulations (`--levels 1 --simulations 32`).
 
 ## Results so far
 

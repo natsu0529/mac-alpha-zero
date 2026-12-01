@@ -42,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
         "othello",
         help="Othello against the released agent",
         description="Play Othello in the terminal. Without a checkpoint, the released "
-        "v0.1.0 weights are downloaded once and checked by SHA-256.",
+        "v0.1.2 weights are downloaded once and checked by SHA-256.",
     )
     othello.add_argument("path", nargs="?", type=Path, help="your own weights instead")
     othello.add_argument("--checkpoint", type=Path, help="same as PATH")
