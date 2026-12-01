@@ -1,20 +1,20 @@
 # mac-alpha-zero
 
-**AlphaZero-style self-play training that runs end to end on your Mac.**
+**AlphaZero-style self-play training that runs end to end on your Mac.** A game-agnostic library for batched MCTS and Gumbel AlphaZero on [MLX](https://github.com/ml-explore/mlx), built for Apple Silicon.
 
-`mac-alpha-zero` is a game-agnostic library for batched Monte Carlo Tree Search and Gumbel AlphaZero–style training, built on [MLX](https://github.com/ml-explore/mlx) for Apple Silicon.
-
-![Animated Othello game: the trained agent plays black and beats Edax level 1, 36–28](docs/othello-edax-win.gif)
-
-After two hours of self-play on an M5, the agent (black) beat Edax level 1 **36–28** in this game. After six random opening moves, the agent used 32 search simulations per move. [Game record](benchmarks/data/othello/edax-level1-game.json) · [100-game results](#results-so-far)
-
-The released agent is a separate run with the same settings, trained for one night (8 hours). Play it in your terminal on an Apple Silicon Mac with [uv](https://docs.astral.sh/uv/):
+![Animated Othello game: the agent trained for one night plays black and beats Edax level 5, 36–28](docs/othello-edax-level5-win.gif)
 
 ```sh
 uvx mac-alpha-zero play othello
 ```
 
-> **Status: alpha.** Self-play training runs end to end for Connect4 and Othello, and the Othello agent is measured against Edax as it trains. [v0.1.2](https://github.com/natsu0529/mac-alpha-zero/releases/tag/v0.1.2) includes the Othello weights from one night of training. [Play the agent in your terminal](#play-the-pretrained-othello-agent). The API is still evolving. Milestones and every measurement so far are in [ROADMAP.md](ROADMAP.md).
+Play the agent from the GIF in your terminal on an Apple Silicon Mac with [uv](https://docs.astral.sh/uv/). In the GIF it plays black against Edax 4.6 level 5 with 512 simulations per move, after six random opening moves, and wins 36–28 ([game record](benchmarks/data/othello/edax-level5-game.json)). The command searches 32 simulations per move by default. Pass `--simulations 512` for the GIF's setting.
+
+- **One night on one Mac.** Trained from scratch for 8 hours on an M5, the Othello agent beats Edax level 4 (0.735 over 100 games) and scores just above even against level 5 (0.573 over 200) at 512 simulations per move. [Results](#one-night-of-othello-training)
+- **Faster search than mctx on a Mac.** With a network at every leaf, from batch 64 up, batched search with fused Metal kernels runs 2.3–3.2× faster than [mctx](https://github.com/google-deepmind/mctx) on the CPU and 3.6–4.4× faster than mctx on the Mac GPU. [Benchmark](#search-speed)
+- **Bring your own game.** A game supplies batched rules and an observation encoding. Search, self-play and training stay the same. [The game interface](src/mac_alpha_zero/games/base.py)
+
+> **Status: alpha.** Self-play training runs end to end for Connect4 and Othello. The API is still evolving. Milestones and every measurement so far are in [ROADMAP.md](ROADMAP.md).
 
 ## Install the Python library
 
@@ -64,7 +64,7 @@ To play the released agent on an Apple Silicon Mac, run:
 uvx mac-alpha-zero play othello
 ```
 
-On first use, this downloads the 1.25 MB [v0.1.2 weights](https://github.com/natsu0529/mac-alpha-zero/releases/tag/v0.1.2) to `~/.cache/mac-alpha-zero/` and checks their SHA-256. They come from the [8-hour run](ROADMAP.md#one-night-of-othello-training). Version 0.1.1 played the two-hour weights from the game above, which stay on the [v0.1.0 release](https://github.com/natsu0529/mac-alpha-zero/releases/tag/v0.1.0). After `pip install mac-alpha-zero`, the same command is `mac-alpha-zero play othello`.
+On first use, this downloads the 1.25 MB [v0.1.2 weights](https://github.com/natsu0529/mac-alpha-zero/releases/tag/v0.1.2) to `~/.cache/mac-alpha-zero/` and checks their SHA-256. They come from the [8-hour run](ROADMAP.md#one-night-of-othello-training). Version 0.1.1 played the two-hour weights, which stay on the [v0.1.0 release](https://github.com/natsu0529/mac-alpha-zero/releases/tag/v0.1.0). After `pip install mac-alpha-zero`, the same command is `mac-alpha-zero play othello`.
 
 You play black (`X`). Enter a listed square such as `d3`, or `q` to quit. Pass `--color white` to let the agent open and `--simulations` to change its search budget. To play your own trained agent, pass its checkpoint path, for example `mac-alpha-zero play othello checkpoints/othello.safetensors`. Both the play and benchmark commands accept `--channels` and `--blocks` for custom network shapes.
 
@@ -84,7 +84,25 @@ With 50 openings played once per color and 512 simulations per move, the agent s
 
 Apple M5, 24 GB, MLX 0.32.4. One run per configuration; details and caveats in [ROADMAP.md](ROADMAP.md).
 
-**Search speed with a network** (Connect4, random 64-channel 4-block ResNet at every leaf, 64 simulations, measured 2026-11-27), simulations per second:
+### One night of Othello training
+
+The released Othello agent trained from scratch for 8 hours of self-play and optimization (313,084 self-play games, 1.708 GiB peak footprint) with the two-hour settings below. Against Edax 4.6, each cell is the score over 100 games from 50 six-ply openings played once per color. A draw counts as half a point.
+
+| Agent | Level 3 | Level 4 | Level 5 |
+|---|---:|---:|---:|
+| 2 hours, search, 512 sims | 0.870 | 0.625 | 0.480 |
+| 8 hours, search, 32 sims | 0.570 | 0.300 | 0.140 |
+| 8 hours, search, 512 sims | 0.880 | 0.735 | 0.555 |
+
+On a second set of openings the 8-hour agent scored 0.900 / 0.735 / 0.590 at 512 simulations. Over both sets it scored 0.735 against level 4 and 0.573 against level 5. Edax at these levels searches only a few plies per move, so this measures the strength one Mac reaches overnight, not search efficiency.
+
+![Edax levels 1–5 match scores and relative Elo across eight hours of M5 training](docs/othello-sym-8h-strength.png)
+
+Strength stopped improving after about five hours. All search budgets, levels 1–2 and the reproduction commands are in [ROADMAP.md](ROADMAP.md#one-night-of-othello-training).
+
+### Search speed
+
+Simulations per second on Connect4, with a random 64-channel 4-block ResNet at every leaf and 64 simulations per search, measured 2026-11-27:
 
 | Batch | mac-alpha-zero, Metal kernels (GPU) | mac-alpha-zero, pure MLX (GPU) | [mctx](https://github.com/google-deepmind/mctx), JAX 0.12.1 (CPU) | mctx, jax-metal 0.1.1 (GPU) |
 |---:|---:|---:|---:|---:|
@@ -98,7 +116,9 @@ Apple M5, 24 GB, MLX 0.32.4. One run per configuration; details and caveats in [
 - **GPU against GPU:** at batches 64–1,024 they are 3.6–4.4× faster than mctx on the Mac GPU. Experimental jax-metal requires JAX 0.4.34 and mctx 0.0.5, and it stopped responding at batch 4,096.
 - **Kernels against pure MLX:** on the same GPU, with the same visit counts, the fused kernels are 1.85× faster at batch 64 and 1.03× faster at 4,096. At large batches, network inference takes almost all of the time.
 
-**Othello after two hours of training from scratch.** With board-symmetry augmentation and 32 search simulations per move, the agent won 90 games, drew one and lost nine against Edax 4.6 level 1. Each cell below is the score over 100 games from 50 six-ply openings played once per color. A draw counts as half a point.
+### Two hours of Othello training
+
+With board-symmetry augmentation and 32 search simulations per move, the agent won 90 games, drew one and lost nine against Edax 4.6 level 1. Each cell below is the score over 100 games from 50 six-ply openings played once per color. A draw counts as half a point.
 
 | Agent | Edax level 1 | Edax level 2 |
 |---|---:|---:|
@@ -128,15 +148,7 @@ uv run --group media python benchmarks/plot_strength.py benchmarks/data/othello/
 
 The [full comparison](ROADMAP.md#two-hour-othello-comparison) includes the [first run without symmetry augmentation](docs/othello-strength.png) and a second symmetry-augmented run with a decaying learning rate. It also includes a rerun without augmentation on an awake Mac and a second seed with symmetries. The second seed scored 0.910 against level 1 and 0.765 against level 2 at 32 simulations.
 
-**One night of training.** The same settings trained for 8 hours (313,084 self-play games, 1.708 GiB peak). Against Edax 4.6, 100 games per cell on the same openings:
-
-| Agent | Level 3 | Level 4 | Level 5 |
-|---|---:|---:|---:|
-| 2 hours, search, 512 sims | 0.870 | 0.625 | 0.480 |
-| 8 hours, search, 32 sims | 0.570 | 0.300 | 0.140 |
-| 8 hours, search, 512 sims | 0.880 | 0.735 | 0.555 |
-
-On a second set of openings the 8-hour agent scored 0.900 / 0.735 / 0.590 at 512 simulations. Strength stopped improving after about five hours. The [strength curve](docs/othello-sym-8h-strength.png), all budgets and the reproduction commands are in [ROADMAP.md](ROADMAP.md#one-night-of-othello-training).
+The two-hour agent also has a [recorded win against Edax level 1](docs/othello-edax-win.gif) ([game record](benchmarks/data/othello/edax-level1-game.json)).
 
 ## Why
 
@@ -166,7 +178,7 @@ The core is game-agnostic. Each game has its own rules, network config, and trai
 | Game | Approach | Status |
 |---|---|---|
 | Connect4 | Internal test environment, checked against a solver | Trains end to end |
-| Othello | Trained from scratch, evaluated against Edax | Scored 0.905 against Edax level 1 at 32 simulations per move |
+| Othello | Trained from scratch, evaluated against Edax | Beats Edax level 4 (0.735) at 512 simulations per move after one night |
 | Chess | Pretrained on public data, fine-tuned by self-play | v0.2 |
 | 9×9 Go | Trained by self-play, evaluated against GNU Go / KataGo | v0.3 |
 
