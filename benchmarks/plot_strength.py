@@ -38,7 +38,10 @@ def plot(log_path, output, ratings_path=None):
     ax.set(
         ylabel="Match score", ylim=(-0.03, 1.03), title="Othello search strength during training"
     )
-    ax.legend(frameon=False, ncols=min(len(levels), 3))
+    if len(levels) <= 3:
+        ax.legend(frameon=False, ncols=len(levels))
+    else:  # more curves than fit above the lines: list them beside the plot
+        ax.legend(frameon=False, loc="center left", bbox_to_anchor=(1.0, 0.5))
     if ratings_path:
         ratings = [json.loads(line) for line in ratings_path.read_text().splitlines()]
         if [(r["iteration"], r["minutes"]) for r in ratings] != [

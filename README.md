@@ -128,6 +128,16 @@ uv run --group media python benchmarks/plot_strength.py benchmarks/data/othello/
 
 The [full comparison](ROADMAP.md#two-hour-othello-comparison) includes the [first run without symmetry augmentation](docs/othello-strength.png) and a second symmetry-augmented run with a decaying learning rate. It also includes a rerun without augmentation on an awake Mac and a second seed with symmetries. The second seed scored 0.910 against level 1 and 0.765 against level 2 at 32 simulations.
 
+**One night of training.** The same settings trained for 8 hours (313,084 self-play games, 1.708 GiB peak). Against Edax 4.6, 100 games per cell on the same openings:
+
+| Agent | Level 3 | Level 4 | Level 5 |
+|---|---:|---:|---:|
+| 2 hours, search, 512 sims | 0.870 | 0.625 | 0.480 |
+| 8 hours, search, 32 sims | 0.570 | 0.300 | 0.140 |
+| 8 hours, search, 512 sims | 0.880 | 0.735 | 0.555 |
+
+On a second set of openings the 8-hour agent scored 0.900 / 0.735 / 0.590 at 512 simulations. Strength stopped improving after about five hours. The [strength curve](docs/othello-sym-8h-strength.png), all budgets and the reproduction commands are in [ROADMAP.md](ROADMAP.md#one-night-of-othello-training).
+
 ## Why
 
 - **There is no MCTS / AlphaZero library for MLX.** [mctx](https://github.com/google-deepmind/mctx) is excellent but built on JAX, whose Mac GPU support is experimental. PyTorch-based frameworks aren't tuned for Apple Silicon.
