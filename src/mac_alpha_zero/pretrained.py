@@ -18,9 +18,9 @@ class Weights:
 
 
 OTHELLO = Weights(
-    name="othello-v0.1.0.safetensors",
-    url="https://github.com/natsu0529/mac-alpha-zero/releases/download/v0.1.0/othello.safetensors",
-    sha256="7f9d0a671fccd67ba6ac7b29b5719a91b1d27cea216449919efcb04138f66bb6",
+    name="othello-v0.1.2.safetensors",
+    url="https://github.com/natsu0529/mac-alpha-zero/releases/download/v0.1.2/othello.safetensors",
+    sha256="490a771beb54fc5f3e7aa832ce61a78863721e3b6baa00ef6434a680a37ef993",
     size="1.25 MB",
 )
 
