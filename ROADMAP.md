@@ -354,6 +354,8 @@ Status (2026-11-22): the bitboard environment is done and matches the reference 
 
 **Before the launch.** The launch waits for four pieces, in order: playing the released agent with one command, `uvx mac-alpha-zero play othello` ([#36](https://github.com/natsu0529/mac-alpha-zero/issues/36), v0.1.1); one night of Othello training measured against Edax levels 1–5 ([#37](https://github.com/natsu0529/mac-alpha-zero/issues/37)); a tutorial for adding your own game ([#38](https://github.com/natsu0529/mac-alpha-zero/issues/38)); and a README whose first screen shows how to try it and the headline result ([#39](https://github.com/natsu0529/mac-alpha-zero/issues/39)). Chess ([#40](https://github.com/natsu0529/mac-alpha-zero/issues/40)) is the second launch.
 
+**Custom-game tutorial.** [docs/custom-game.md](docs/custom-game.md) adds tic-tac-toe in one file, [`examples/tictactoe.py`](examples/tictactoe.py) (77 lines of rules, 240 in all), and checks it against the exact solution. On December 1, 2026, a 3-minute run with `--symmetries` on the M5 (250,286 self-play games, 215 MiB peak footprint) drew every evaluation game against a perfect player without search from 0.1 training minutes on. After training, the raw policy picked a perfect move in 92.7% of the 4,520 reachable positions with a move to make, and 16-simulation search in 97.5%. Most misses were wins left unclaimed after an opponent's blunder. [Log](benchmarks/data/tictactoe/3m.log.jsonl).
+
 ### M2 — Chess (v0.2)
 
 - Move generation validated by perft. Decide between a CPU implementation (Rust/C++, zero-copy into MLX) and a GPU one based on profiling.
