@@ -37,6 +37,7 @@ The claim we want to be able to make, with numbers: **"Train a strong game-playi
   - Against mctx on the CPU we lose badly at small batches (a fixed ~0.35 ms of MLX dispatch per simulation step) and win from batch 1,024 up (1.9× at 1,024, 4.1× at 4,096, 5.7× at 16,384).
   - This is without a network. With one, mctx on a Mac has to run inference on the CPU; that comparison is still to be measured.
   - What limits us now: per-step MLX op dispatch at small batches, and whole-array copies when writing node states and statistics at large batches.
+  - Update (2026-12-03): the copies were real. `x[i] = v` copied the whole tree array; `mcts.py` now writes the per-action arrays with `x = x.at[i].add(v)`, which MLX does in place. Connect4 search with kernels is 1.1–1.5× faster than in this table ([Tree writes in place](#tree-writes-in-place)).
 - First end-to-end training run (2026-11-19, `examples/train_connect4.py --minutes 10`, defaults: 256 parallel games, 32 Gumbel simulations, 4 blocks × 64 channels, Metal kernels on). Score is the mean result over 128 games (win 1, draw 0.5), half with each side moving first:
 
   | Training minutes | Self-play games | Policy only vs random | Search vs random | Policy only vs rollout MCTS (100 sims) | Search vs rollout MCTS (100 sims) |
@@ -370,6 +371,8 @@ Status (2026-11-27): the single-game reference rules are in `reference/chess.py`
 
 Status (2026-12-02): the batched environment `games.Chess` runs on the GPU, as decided in [Chess rules on the GPU](#chess-rules-on-the-gpu). Its legal-move masks, terminal values and moves match the reference after every ply of random games from the starting position, the six perft positions and four endgames that reach the 50-move rule, threefold repetition and insufficient material, and they match the published perft counts to depth 3. Next: the tree's per-action arrays, which now take most of the search time (below), then supervised pretraining data.
 
+Status (2026-12-03): the tree's per-action arrays are now updated in place ([Tree writes in place](#tree-writes-in-place)), so chess search with the uniform evaluator is 3–8× faster from batch 64 up and the network is the limit again. Search on chess matches `reference.run_mcts` bit for bit in float64, and the Metal kernels match pure MLX after a sqrt rounding fix. Next: supervised pretraining data, and inference speed for chess-sized networks.
+
 #### Chess rules on the GPU
 
 On December 2, 2026, we timed the reference rules and two vectorized implementations on the M5 (24 GB, macOS 26.6.2, MLX 0.32.4, on AC power). Each game first played 20 random plies, then every game played its first legal action for 20 timed plies, best of 3 (`benchmarks/chess_rules_speed.py`). Positions per second, each with a legal-move mask, a terminal check and a move:
@@ -398,6 +401,36 @@ Within a search the rules are a small share. PUCT search (`mcts.search`) from th
 - With the uniform evaluator at batch 256 and a synchronization after each part, a simulation took 8.8 ms (7.3 ms without). Legal masks, terminal checks and gathering the leaf states took 0.8 ms of it, the descent kernel 0.9 ms, and the backup 0.2 ms. Adding the node (which includes the move) took 2.7 ms and storing priors and legal masks 4.3 ms. Both write into `(batch, nodes, 4,672)` arrays. We suspect MLX copies the whole array on each of these updates but have not confirmed it. For Connect4's 7 actions this cost was invisible.
 - On its own, a 128×10 network evaluated 3,700–4,600 positions per second at these batches, so it caps search near 4,000 simulations per second. A 64×4 network evaluated 28,000–42,000.
 - So the next speedups for chess come from the tree's per-action storage and from the network, not from the rules.
+
+#### Tree writes in place
+
+On December 3, 2026, we confirmed the copies (same machine and settings). In MLX, `x[i] = v` built a new array: writing one `(256, 4,672)` slice into a `(256, 33, 4,672)` float32 array took 2.2 ms, while `x = x.at[i].add(v)` took 0.3 ms because MLX reuses the buffer when nothing else holds it. `mcts.py` now:
+
+- writes `prior`, `legal` and `children` with `.at[...].add`. Every slot it writes still holds its initial value (0, or -1 for children), so adding is the same as assigning;
+- evaluates the descent kernel's output before those writes, since the pending kernel otherwise still holds the old arrays and blocks the in-place update. The end-of-simulation `mx.eval` became `mx.async_eval`, so there is still one wait per simulation;
+- fuses the prior normalization's elementwise passes over `(batch, 4,672)` with `mx.compile`.
+
+Chess search, same setup as the table above, in simulations per second:
+
+| Batch | Uniform evaluator (before → after) | Random 64×4 ResNet | Random 128×10 ResNet |
+|---:|---:|---:|---:|
+| 1 | 1,375 → 1,493 | 550 → 888 | — |
+| 64 | 26,368 → 73,695 | 17,236 → 29,128 | 3,911 → 4,679 |
+| 256 | 35,625 → 187,053 | 20,778 → 42,264 | 4,169 → 5,077 |
+| 1,024 | 37,404 → 298,071 | 18,507 → 40,966 | 3,476 → 4,528 |
+
+Connect4 search, measured before and after back to back (64 simulations, best of 5; with the network best of 3):
+
+| Batch | Pure MLX | MLX + Metal kernels | Kernels, random 64×4 ResNet |
+|---:|---:|---:|---:|
+| 1 | — | 2,459 → 3,144 | — |
+| 64 | 46,281 → 47,697 | 185,192 → 201,218 | 52,879 → 53,673 |
+| 1,024 | 685,189 → 795,067 | 2,320,081 → 2,642,714 | 82,205 → 83,003 |
+| 4,096 | 1,969,831 → 2,541,521 | 4,320,464 → 6,112,696 | — |
+| 16,384 | — | 5,093,698 → 7,421,605 | — |
+
+- With the 64×4 network at batch 1,024, a chess simulation takes 25 ms, of which the tree and rules take about 3.4 ms. The network's trunk dominates; its 4,672-way policy layer is small next to the convolutions.
+- A new chess test caught the descent kernel disagreeing with pure MLX on near-ties: Metal's default `sqrt` is not correctly rounded. With `metal::precise::sqrt` the two paths agree on 131 random positions at 100 and 200 simulations; with the fast one, 4–6 of them differed.
 
 ### M3 — 9×9 Go (v0.3)
 
