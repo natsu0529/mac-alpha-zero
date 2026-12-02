@@ -111,6 +111,9 @@ def _simulate(
     else:
         if use_kernels and interior_action is None:
             node, new_parent, new_action = _descend_kernel(tree, rows, sim, c_puct, root_action)
+            # Running the walk on its own drops its references to the tree arrays, so the
+            # writes below can update them in place instead of copying them.
+            mx.eval(node, new_parent, new_action)
         else:
             node, new_parent, new_action = _descend(
                 tree, rows, sim, c_puct, root_action, interior_action
@@ -124,7 +127,8 @@ def _simulate(
         )
     else:
         _backup(tree, rows, leaf, value)
-    mx.eval(*tree.arrays(), value)
+    # Not waiting here leaves one wait per simulation (for the walk) on the kernel path.
+    mx.async_eval(*tree.arrays(), value)
     return value
 
 
@@ -225,8 +229,9 @@ def _add_node(
     child_state = game.step(parent_state, new_action)
     for key, value in child_state.items():
         tree.states[key][:, sim] = value
-    current = tree.children[rows, parent, new_action]
-    tree.children[rows, parent, new_action] = mx.where(created, sim, current)
+    # The slot is still -1 where a node is created, so adding sim + 1 writes sim. See
+    # _evaluate_and_expand for why this adds instead of assigning.
+    tree.children = tree.children.at[rows, parent, new_action].add(mx.where(created, sim + 1, 0))
     tree.parent[:, sim] = mx.where(created, new_parent, -1)
     return mx.where(created, sim, node)
 
@@ -245,16 +250,28 @@ def _evaluate_and_expand(
     value = mx.where(done, terminal_value.astype(dtype), values.astype(dtype))
 
     legal = game.legal_mask(leaf_state)
-    masked = mx.where(legal, priors.astype(dtype), 0)
-    total = masked.sum(axis=-1, keepdims=True)
-    uniform = legal.astype(dtype) / mx.maximum(legal.sum(axis=-1, keepdims=True), 1)
-    normalized = mx.where(total > 0, masked / mx.where(total > 0, total, 1), uniform)
-
     expand = ~done
-    tree.prior[rows, leaf] = mx.where(expand[:, None], normalized, tree.prior[rows, leaf])
-    tree.legal[rows, leaf] = mx.where(expand[:, None], legal, tree.legal[rows, leaf])
+    new_prior = _legal_priors(priors.astype(dtype), legal, expand)
+
+    # A leaf is either new or terminal, so an expanded leaf still has all-zero prior and
+    # legal rows, and adding writes the values. `x = x.at[i].add(v)` lets MLX update the
+    # buffer in place; `x[i] = v` copies the whole (B, N, A) array, which for chess's
+    # 4,672 actions took most of the search time.
+    tree.prior = tree.prior.at[rows, leaf].add(new_prior)
+    tree.legal = tree.legal.at[rows, leaf].add(expand[:, None] & legal)
     tree.expanded[rows, leaf] = tree.expanded[rows, leaf] | expand
     return value
+
+
+@mx.compile
+def _legal_priors(priors: mx.array, legal: mx.array, expand: mx.array) -> mx.array:
+    """Priors renormalized over the legal actions (uniform if they sum to 0), and all zero
+    where `expand` is false. Compiled so the elementwise passes over (B, A) fuse."""
+    masked = mx.where(legal, priors, 0)
+    total = masked.sum(axis=-1, keepdims=True)
+    uniform = legal.astype(priors.dtype) / mx.maximum(legal.sum(axis=-1, keepdims=True), 1)
+    normalized = mx.where(total > 0, masked / mx.where(total > 0, total, 1), uniform)
+    return mx.where(expand[:, None], normalized, 0)
 
 
 def _backup(tree: _Tree, rows: mx.array, leaf: mx.array, value: mx.array) -> None:

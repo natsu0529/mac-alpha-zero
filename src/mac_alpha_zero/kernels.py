@@ -18,7 +18,9 @@ _DESCEND_SOURCE = """
     int chosen = 0;
     while (expanded[row + node]) {
         int base = (row + node) * num_actions;
-        float sqrt_n = metal::sqrt(visits[row + node]);
+        // precise:: is correctly rounded like mx.sqrt; the fast-math default is not, and
+        // its last-bit errors flipped near-ties against the pure-MLX path.
+        float sqrt_n = metal::precise::sqrt(visits[row + node]);
         float best = -INFINITY;
         int best_action = 0;
         int forced = node == 0 ? root_action[b] : -1;
