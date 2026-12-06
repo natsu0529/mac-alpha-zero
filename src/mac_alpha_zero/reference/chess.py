@@ -4,6 +4,7 @@ Squares are numbered `rank * 8 + file`, with a1 = 0, h1 = 7 and h8 = 63. Pieces 
 signed integers: positive for White, negative for Black.
 """
 
+import re
 from dataclasses import dataclass
 
 import numpy as np
@@ -122,6 +123,40 @@ def uci_to_action(state: ChessState, uci: str) -> int:
     if move not in _actions(state).values():
         raise ValueError(f"illegal move {uci}")
     return encode_move(move, state.player)
+
+
+_SAN = re.compile(r"([NBRQK])?([a-h])?([1-8])?x?([a-h][1-8])(?:=?([NBRQ]))?")
+
+
+def san_to_action(state: ChessState, san: str) -> int:
+    """The action index of a legal move in Standard Algebraic Notation, such as `e4`,
+    `Nbd7`, `exd8=Q` or `O-O`. Check marks and annotations are ignored, not checked."""
+    text = san.rstrip("+#!?")
+    actions = _actions(state)
+    if text in ("O-O", "O-O-O", "0-0", "0-0-0"):
+        king = 4 if state.player == WHITE else 60
+        target = king + (2 if text.count("O") + text.count("0") == 2 else -2)
+        matches = [a for a, m in actions.items() if m[:2] == (king, target)]
+        matches = [a for a in matches if state.board.flat[king] == state.player * KING]
+    else:
+        parsed = _SAN.fullmatch(text)
+        if parsed is None:
+            raise ValueError(f"cannot parse move {san!r}")
+        letter, file, rank, target, promotion = parsed.groups()
+        piece = _PIECE_CODES[letter.lower()] if letter else PAWN
+        promotion = _PIECE_CODES[promotion.lower()] if promotion else 0
+        matches = [
+            action
+            for action, (start, end, promoted) in actions.items()
+            if end == _square_index(target)
+            and abs(int(state.board.flat[start])) == piece
+            and promoted == promotion
+            and (file is None or start % 8 == "abcdefgh".index(file))
+            and (rank is None or start // 8 == int(rank) - 1)
+        ]
+    if len(matches) != 1:
+        raise ValueError(f"{san!r} matches {len(matches)} legal moves")
+    return matches[0]
 
 
 def from_fen(fen: str) -> ChessState:
