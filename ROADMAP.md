@@ -377,6 +377,20 @@ Status (2026-12-06): pretraining data will come from the [Lichess database](http
 
 Status (2026-12-07): pretraining moves to DeepMind's [ChessBench](https://github.com/google-deepmind/searchless_chess) (Ruoss et al., NeurIPS 2024), released under CC BY 4.0: Lichess positions labelled by Stockfish 16 at 50 ms per move, a stronger teacher than the moves humans played, which is why it replaces the Lichess plan above. Weights trained on it must credit it wherever they are published. Its full-move action values (1.1 TB) cannot be used in part: the training shards are globally shuffled, so one shard holds one move of about 16.5 million different positions, and a position's moves are spread over all 2,148 shards. Instead `examples/prepare_chessbench.py` fetches, with HTTP range requests, the first 40 million records of `behavioral_cloning` (Stockfish's move) and of `state_value` (win probability), each a random sample of 530 million positions, about 5 GB in all. `chessbench.py` reads the bag files and decodes their Apache Beam records without a Beam dependency; on the three test files its states match `reference.from_fen` and its moves match `uci_to_action` for every position, at about 2.5 µs per record. Positions the reference rules count as drawn (insufficient material, 50-move rule) are dropped (6 of 62,561 test positions). Two differences from self-play states remain: repetition counts are unknown (set to 0), and FENs from python-chess list an en passant square only when a capture is legal, while the reference rules set it after every double step. `pretrain_chess.py` now takes several files, each filling an equal share of every batch and training the head it has targets for, so the move and value files train one network. Converting the 80 million records took about 4 minutes and gave 2.9 GB per file. A 3-minute run of `scripts/pretrain_chessbench.sh` on them trained a 64×6 network at about 3,450 positions per second (peak memory 4.4 GB) and reached 13% move accuracy and a value MSE of 0.10 on 16,384 test positions of each kind, so 8 hours covers each file about 1.2 times. Next: an overnight run (`scripts/pretrain_chessbench.sh`) and its held-out numbers.
 
+Status (2026-12-07, overnight run): `scripts/pretrain_chessbench.sh 480` trained the 64×6 network for 8 hours on the 40 + 40 million positions above: 229,939 steps of 512, 117.7 million positions (4,090 per second, each file seen about 1.5 times). On 16,384 test positions of each kind (`checkpoints/chess-chessbench.log.jsonl`):
+
+| Minutes | Move accuracy | Policy loss | Value MSE |
+|---:|---:|---:|---:|
+| 0 | 7.1% | 8.45 | 0.300 |
+| 15 | 28.7% | 2.75 | 0.081 |
+| 60 | 35.5% | 2.30 | 0.061 |
+| 120 | 38.3% | 2.10 | 0.049 |
+| 240 | 41.3% | 1.94 | 0.041 |
+| 360 | 43.2% | 1.86 | 0.038 |
+| 480 | 44.0% | 1.83 | 0.037 |
+
+Move accuracy is the share of positions where the network's most likely legal move is Stockfish's move. It levelled off at about 44% in the last 80 minutes, while the learning rate went to zero; the value error kept falling slowly. Next: measure how well these weights play (with and without search) before they seed self-play.
+
 #### Chess rules on the GPU
 
 On December 2, 2026, we timed the reference rules and two vectorized implementations on the M5 (24 GB, macOS 26.6.2, MLX 0.32.4, on AC power). Each game first played 20 random plies, then every game played its first legal action for 20 timed plies, best of 3 (`benchmarks/chess_rules_speed.py`). Positions per second, each with a legal-move mask, a terminal check and a move:
