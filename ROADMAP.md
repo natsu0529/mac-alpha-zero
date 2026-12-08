@@ -389,7 +389,33 @@ Status (2026-12-07, overnight run): `scripts/pretrain_chessbench.sh 480` trained
 | 360 | 43.2% | 1.86 | 0.038 |
 | 480 | 44.0% | 1.83 | 0.037 |
 
-Move accuracy is the share of positions where the network's most likely legal move is Stockfish's move. It levelled off at about 44% in the last 80 minutes, while the learning rate went to zero; the value error kept falling slowly. Next: measure how well these weights play (with and without search) before they seed self-play.
+Move accuracy is the share of positions where the network's most likely legal move is Stockfish's move. It levelled off at about 44% in the last 80 minutes, while the learning rate went to zero; the value error kept falling slowly. 
+
+#### How well the ChessBench weights play
+
+On December 7, 2026, we measured `checkpoints/chess-chessbench.safetensors` (64 channels × 6 blocks, after the 480-minute run) in two ways on the M5.
+
+Move quality (`benchmarks/chessbench_moves.py`): 4,096 random positions from ChessBench's `action_value` test file, which gives Stockfish 16's win probability after every legal move. Accuracy is the share of positions where the agent's move has the highest win probability, regret the mean win probability lost against the best move, and blunders the share of moves that lose at least 0.2.
+
+| Agent | Accuracy | Regret | Blunders | Seconds |
+|---|---:|---:|---:|---:|
+| Policy only (most likely legal move) | 45.0% | 0.0369 | 4.3% | — |
+| Gumbel search, 32 simulations | 50.3% | 0.0215 | 1.6% | 5.9 |
+| Gumbel search, 128 simulations | 52.1% | 0.0178 | 1.0% | 26.6 |
+
+Games against Stockfish 19 (`benchmarks/stockfish_match.py`, Homebrew build): `UCI_LimitStrength` at three `UCI_Elo` levels, 100 ms per move, one thread and 16 MB hash per process. Each cell is 100 games: 50 openings of 4 random plies, each played once with each colour. Stockfish gets the start position and every move since, so it knows the game's history. Score counts a draw as half a win; performance is `level + 400 log10(score / (1 - score))`.
+
+| Agent | vs 1320 | vs 1600 | vs 2000 |
+|---|---|---|---|
+| Policy only | 0.360 (13-46-41), 1220 | 0.090 (2-14-84), 1198 | 0.045 (1-7-92), 1469 |
+| Gumbel, 32 simulations | 0.685 (47-43-10), 1455 | 0.310 (10-42-48), 1461 | 0.150 (2-26-72), 1699 |
+| Gumbel, 128 simulations | 0.770 (58-38-4), 1530 | 0.550 (29-52-19), 1635 | 0.330 (9-48-43), 1877 |
+
+Search adds a lot: 128 simulations take the score against 1600 from 0.09 to 0.55. The performance ratings disagree across levels by up to about 350 points, so read them as a range, not a rating: Stockfish's `UCI_Elo` is calibrated at longer time controls, and 100 games give a standard error of about ±0.04 in score. A fair summary is that Gumbel with 128 simulations plays roughly even with Stockfish limited to 1600.
+
+Many games are drawn although the network is ahead. Against 1320, Gumbel with 32 simulations drew 49 of 100 games by threefold repetition (46 wins by mate) in a check run made before Stockfish was given the move history; the draws come from the network repeating moves, not from Stockfish. The pretraining positions all have zero repetitions, so the network has never seen a repeated position and cannot tell that shuffling back and forth throws the win away. Self-play, which reaches repetitions, should fix this.
+
+Next: seed chess self-play with these weights.
 
 #### Chess rules on the GPU
 

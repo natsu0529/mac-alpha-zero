@@ -26,6 +26,8 @@ uv run python examples/prepare_chessbench.py --positions 40000000        # Chess
 scripts/pretrain_chessbench.sh 480                                    # prepare + pretrain on ChessBench for 480 minutes
 scripts/build_edax.sh                                                 # build Edax into third_party/ (once)
 uv run python benchmarks/edax_match.py --checkpoint checkpoints/othello.safetensors # score vs Edax levels
+uv run python benchmarks/chessbench_moves.py --checkpoint checkpoints/chess-chessbench.safetensors # move quality vs Stockfish win probabilities
+uv run python benchmarks/stockfish_match.py --checkpoint checkpoints/chess-chessbench.safetensors # score vs Stockfish Elo levels (brew install stockfish)
 ```
 
 CI (GitHub Actions, macos-latest) runs lint, format check, and tests. Hosted runners may not expose the Metal GPU, so tests must pass on the MLX CPU device. Speed is measured locally on the M5, never in CI.
@@ -45,6 +47,7 @@ CI (GitHub Actions, macos-latest) runs lint, format check, and tests. Hosted run
 - `chessbench.py` — DeepMind's ChessBench (CC BY 4.0: credit it wherever weights trained on it go): bag-file and Apache Beam record decoding without Beam, and conversion of `behavioral_cloning` / `state_value` records to the same state fields plus `action` or `value`. Training files are globally shuffled, so their first records are a random sample; `examples/prepare_chessbench.py` fetches only those with range requests. `examples/pretrain_chess.py` takes several `.npz` files, each filling an equal share of every batch.
 - `cli.py` — the `mac-alpha-zero` console script (`play othello`). `play.py` holds the terminal game; `pretrained.py` downloads released weights once into `~/.cache/mac-alpha-zero/` (or `$MAC_ALPHA_ZERO_CACHE`) and checks their SHA-256. Tests never touch the network.
 - `examples/tictactoe.py` — the custom-game tutorial (`docs/custom-game.md`): reference and batched rules, an exact solver and a training script in one file, tested in `tests/test_tictactoe_example.py`. It is a tutorial, not a milestone game, so it does not change the game order below.
+- `stockfish.py` — chess agent that runs Stockfish (GPL-3.0) as UCI subprocesses, one per worker thread, with `UCI_Elo` to limit its strength. It infers the opponent's move from the board change so it can send each game's move history. Never copy its code; its live test skips when `stockfish` is not installed (as in CI).
 - `edax.py` — Othello agent that runs Edax as a subprocess (`edax -solve` on all positions of a batch, no book). Edax is GPL-3.0: never copy its code or commit its binary; it lives in git-ignored `third_party/` and its tests skip when it is missing (as in CI).
 
 ## Design rules
