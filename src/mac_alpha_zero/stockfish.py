@@ -13,6 +13,7 @@ into threefold repetitions.
 import atexit
 import shutil
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import mlx.core as mx
@@ -98,11 +99,34 @@ def state_fens(state: State) -> list[str]:
 
 class Engine:
     """One Stockfish process. `elo` limits its strength (1320-3190); None plays at full
-    strength."""
+    strength. If the process dies during a search, it is restarted once for that search,
+    and the position is reported on stderr."""
 
     def __init__(self, path: str = "stockfish", elo: int | None = None, hash_mb: int = 16):
+        self.path, self.elo, self.hash_mb = path, elo, hash_mb
+        self._start()
+
+    def best_move(self, fen: str, moves: list[str], movetime_ms: int) -> str:
+        try:
+            return self._search(fen, moves, movetime_ms)
+        except EngineExited as error:
+            print(f"{error}; restarting it. Position: {_position(fen, moves)}", file=sys.stderr)
+            for pipe in (self.process.stdin, self.process.stdout):
+                try:
+                    pipe.close()
+                except BrokenPipeError:
+                    pass  # Unsent input of the dead process.
+            self._start()
+            return self._search(fen, moves, movetime_ms)
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            self._send("quit")
+            self.process.wait()
+
+    def _start(self) -> None:
         self.process = subprocess.Popen(
-            [path],
+            [self.path],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -111,31 +135,38 @@ class Engine:
         self._send("uci")
         self._wait("uciok")
         self._send("setoption name Threads value 1")
-        self._send(f"setoption name Hash value {hash_mb}")
-        if elo is not None:
+        self._send(f"setoption name Hash value {self.hash_mb}")
+        if self.elo is not None:
             self._send("setoption name UCI_LimitStrength value true")
-            self._send(f"setoption name UCI_Elo value {elo}")
+            self._send(f"setoption name UCI_Elo value {self.elo}")
         self._send("isready")
         self._wait("readyok")
 
-    def best_move(self, fen: str, moves: list[str], movetime_ms: int) -> str:
-        self._send(f"position fen {fen}" + (" moves " + " ".join(moves) if moves else ""))
+    def _search(self, fen: str, moves: list[str], movetime_ms: int) -> str:
+        self._send(_position(fen, moves))
         self._send(f"go movetime {movetime_ms}")
         return self._wait("bestmove").split()[1]
 
-    def close(self) -> None:
-        if self.process.poll() is None:
-            self._send("quit")
-            self.process.wait()
-
     def _send(self, line: str) -> None:
-        self.process.stdin.write(line + "\n")
+        try:
+            self.process.stdin.write(line + "\n")
+        except BrokenPipeError:
+            raise EngineExited(self.process.wait()) from None
 
     def _wait(self, prefix: str) -> str:
         for line in self.process.stdout:
             if line.startswith(prefix):
                 return line
-        raise RuntimeError("Stockfish exited")
+        raise EngineExited(self.process.wait())
+
+
+class EngineExited(RuntimeError):
+    def __init__(self, returncode: int):
+        super().__init__(f"Stockfish exited with code {returncode}")
+
+
+def _position(fen: str, moves: list[str]) -> str:
+    return f"position fen {fen}" + (" moves " + " ".join(moves) if moves else "")
 
 
 def stockfish_agent(

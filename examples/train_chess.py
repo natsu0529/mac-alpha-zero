@@ -10,14 +10,42 @@ iterations the network plays Stockfish at limited strength and the starting weig
 both with search and with the raw policy. The starting weights always use search with
 the same number of simulations, so that score shows what self-play added. Games start
 from random openings, each played with both colours.
+
+Half of every training batch comes from the ChessBench pretraining files
+(`--anchor-fraction`). Without it, self-play drifted away from Stockfish's moves and
+values and lost strength within an hour (ROADMAP.md, M2).
 """
 
 import argparse
 import shutil
 from pathlib import Path
 
+import mlx.core as mx
+import numpy as np
+from pretrain_chess import Source, gather, load
+
 from mac_alpha_zero import arena, games, runner
 from mac_alpha_zero.network import AlphaZeroNet, network_evaluator
+
+
+def chessbench_anchor(game: games.Chess, paths: list[str], positions: int) -> runner.Anchor:
+    """Samples from the first `positions` records of each pretraining file, in equal
+    shares. Move records train the policy only, value records the value only."""
+    sources = []
+    for path in paths:
+        data = {k: v[:positions].copy() for k, v in load(path).items()}
+        sources.append(Source(data, np.arange(len(next(iter(data.values()))))))
+
+    def sample(rng: np.random.Generator, n: int):
+        sizes = [n // len(sources) + (k < n % len(sources)) for k in range(len(sources))]
+        parts = [
+            (s, rng.integers(0, len(s.index), size)) for s, size in zip(sources, sizes, strict=True)
+        ]
+        state, action, policy_weight, value, value_weight = gather(parts)
+        policy = (mx.arange(game.num_actions)[None] == action[:, None]).astype(mx.float32)
+        return game.observe(state), policy, value, policy_weight, value_weight
+
+    return sample
 
 
 def main():
@@ -31,6 +59,8 @@ def main():
         buffer=100_000,
         # The first games to finish are the shortest; training on them alone hurt.
         min_buffer=50_000,
+        # Without ChessBench in every batch, self-play drifted away from it and got weaker.
+        anchor_fraction=0.5,
         learning_rate=5e-4,
         eval_games=64,
         eval_every=200,
@@ -39,6 +69,13 @@ def main():
     parser.add_argument("--stockfish-movetime-ms", type=int, default=100)
     parser.add_argument("--stockfish-processes", type=int, default=8)
     parser.add_argument("--opening-plies", type=int, default=4, help="random moves first")
+    parser.add_argument(
+        "--anchor-data",
+        nargs="*",
+        default=["data/chessbench/train-policy.npz", "data/chessbench/train-value.npz"],
+        help="pretraining files mixed into every batch with --anchor-fraction",
+    )
+    parser.add_argument("--anchor-positions", type=int, default=5_000_000, help="per file")
     args = parser.parse_args()
     baseline = args.init_weights
     if baseline and not Path(baseline).exists():
@@ -66,7 +103,10 @@ def main():
     if not opponents:
         # Rollout MCTS, the runner's other default, is too slow in chess.
         opponents = {"random": (arena.random_agent(game, seed=args.seed + 1), None)}
-    runner.run(game, args, opponents)
+    anchor = None
+    if args.anchor_fraction > 0:
+        anchor = chessbench_anchor(game, args.anchor_data, args.anchor_positions)
+    runner.run(game, args, opponents, anchor)
 
 
 if __name__ == "__main__":

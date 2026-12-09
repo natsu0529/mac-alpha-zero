@@ -430,7 +430,43 @@ On December 9, 2026, chess self-play started from these weights. `examples/train
 | 19.4 | 0.05 | 0.25 | 0.16 | 0.39 |
 | 29.5 | 0.11 | 0.31 | 0.17 | 0.48 |
 
-Next: an 8-hour run (`examples/train_chess.py --minutes 480`, 64 games per evaluation), which should show whether self-play adds strength at this scale.
+**The 8-hour run lost strength.** `examples/train_chess.py --minutes 480`, with 64 games per evaluation, played 50,169 self-play games in 421 training minutes. With search, its score fell from 0.32 to about 0.15 against Stockfish 1600, and from 0.50 to 0.29–0.40 against the starting weights. The run stopped at about 470 minutes, when a Stockfish process exited during an evaluation. It left no crash report and no message, so the cause is unknown. `Engine` now restarts a dead process once for that search and prints the position to stderr.
+
+| Minutes | Policy vs SF 1600 | Search vs SF 1600 | Policy vs start + search | Search vs start + search |
+|---:|---:|---:|---:|---:|
+| 0 | 0.04 | 0.32 | 0.17 | 0.50 |
+| 46 | 0.09 | 0.38 | 0.18 | 0.45 |
+| 140 | 0.07 | 0.22 | 0.17 | 0.38 |
+| 234 | 0.10 | 0.30 | 0.20 | 0.41 |
+| 374 | 0.10 | 0.15 | 0.14 | 0.29 |
+| 421 | 0.05 | 0.16 | 0.18 | 0.40 |
+
+On 16,384 held-out ChessBench positions of each kind, the network drifted away from Stockfish:
+
+- Move accuracy fell from 43.1% to 33.0%, and policy loss rose from 1.85 to 3.02.
+- Value MSE rose from 0.038 to 0.097. The value's correlation with Stockfish's win probability fell from 0.94 to 0.82.
+
+The self-play targets explain the drift:
+
+- **Policy targets.** The 32-simulation improved policies are sharp: their largest probability averages 0.68. The trained network fitted them, cutting its cross-entropy to them from 2.25 to 1.24.
+- **Value targets.** Game outcomes from this level of play are noisy, so the value head lost its link to Stockfish's evaluation.
+- **The loop.** Worse values make worse search, and worse search makes worse policy targets.
+
+**Anchoring to ChessBench.** `--anchor-fraction` takes a share of every training batch from supervised data instead of the replay buffer. `examples/train_chess.py` draws it in equal parts from the first 5 million ChessBench move records and the first 5 million value records. Move records train only the policy head, and value records only the value head, through per-sample loss weights in `train.loss_fn`.
+
+We compared two 45-minute runs from the same weights, one with half of each batch from ChessBench and one without. After training, each network played 128 games against the starting weights, both sides searching with 32 simulations, from 64 random 4-ply openings played with both colours:
+
+| Anchor | Self-play games | Move accuracy | Policy loss | Value MSE | Score vs start weights |
+|---|---:|---:|---:|---:|---:|
+| none (starting weights) | — | 43.1% | 1.85 | 0.038 | 0.500 |
+| no anchor | 4,432 | 37.2% | 2.49 | 0.076 | 0.441 (27-59-42) |
+| half of each batch | 5,121 | 41.5% | 1.96 | 0.052 | **0.605** (54-47-27) |
+
+With the anchor, the network moves only slightly away from Stockfish's labels and beats its starting weights. 0.605 is about +74 Elo, and 128 games put the standard error near ±0.04. Without the anchor, both the test metrics and the score get worse within 45 minutes.
+
+A 128-game match played in the same process right after the held-out evaluation failed with `[metal::malloc] Resource limit (499000) exceeded`. Clearing the cache did not help. The same match on its own, and the training loop's evaluations, ran fine. This was not investigated further.
+
+Next: an 8-hour run with `--anchor-fraction 0.5` (`checkpoints/chess-anchor.safetensors`, weights kept at each evaluation), started on December 9, 2026.
 
 #### Chess rules on the GPU
 

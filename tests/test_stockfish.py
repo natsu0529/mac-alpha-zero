@@ -81,3 +81,17 @@ def test_apply_and_infer_every_legal_move():
             state = ref.step(state, int(rng.choice(legal)))
     board = from_fen(START_FEN).board.ravel()
     assert infer_move(board, board, 1) is None
+
+
+@pytest.mark.skipif(shutil.which("stockfish") is None, reason="Stockfish is not installed")
+def test_engine_restarts_after_a_crash(capsys):
+    from mac_alpha_zero.stockfish import Engine
+
+    engine = Engine(shutil.which("stockfish"))
+    engine.process.kill()
+    engine.process.wait()
+    move = engine.best_move(START_FEN, ["e2e4"], 10)
+    engine.close()
+    state = ref.step(from_fen(START_FEN), uci_to_action(from_fen(START_FEN), "e2e4"))
+    assert ref.legal_mask(state)[uci_to_action(state, move)]
+    assert "restarting" in capsys.readouterr().err

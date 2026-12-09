@@ -136,7 +136,7 @@ def test_replay_buffer_round_trips_through_a_file(tmp_path):
     np.testing.assert_array_equal(buffer._obs, loaded._obs)
 
 
-def run_training(tmp_path, *extra):
+def run_training(tmp_path, *extra, anchor=None):
     parser = argparse.ArgumentParser()
     runner.add_arguments(parser)
     arguments = [
@@ -147,7 +147,7 @@ def run_training(tmp_path, *extra):
     ]
     args = parser.parse_args([*arguments, *extra])
     opponents = {"random": (arena.random_agent(game, seed=1), None)}
-    runner.run(game, args, opponents)
+    runner.run(game, args, opponents, anchor)
     log = (tmp_path / "net.log.jsonl").read_text().splitlines()
     return [json.loads(line) for line in log], json.loads((tmp_path / "net.json").read_text())
 
@@ -190,3 +190,36 @@ def test_training_run_starts_from_init_weights(tmp_path):
         np.testing.assert_array_equal(np.array(saved[name]), np.array(value))
     with pytest.raises(ValueError, match="--init-weights"):
         run_training(tmp_path, "--resume", "--init-weights", str(tmp_path / "start.safetensors"))
+
+
+def test_weighted_loss_trains_only_the_weighted_heads():
+    net = AlphaZeroNet(game.observation_shape, game.num_actions, 8, 1)
+    rng = np.random.default_rng(0)
+    obs = mx.array(rng.random((6, *game.observation_shape)), dtype=mx.float32)
+    policy = mx.softmax(mx.array(rng.random((6, game.num_actions)), dtype=mx.float32), axis=-1)
+    z = mx.array(rng.choice([-1.0, 0.0, 1.0], 6), dtype=mx.float32)
+    ones = mx.ones(6)
+    assert loss_fn(net, obs, policy, z, ones, ones).item() == pytest.approx(
+        loss_fn(net, obs, policy, z).item(), rel=1e-6
+    )
+    # Samples with zero value weight may have any value target.
+    value_off = mx.array([1, 1, 1, 0, 0, 0], dtype=mx.float32)
+    other_z = mx.concatenate([z[:3], mx.array([5.0, -5.0, 9.0])])
+    assert loss_fn(net, obs, policy, other_z, ones, value_off).item() == pytest.approx(
+        loss_fn(net, obs, policy, z, ones, value_off).item(), rel=1e-6
+    )
+
+
+def test_training_run_mixes_in_anchor_samples(tmp_path):
+    calls = []
+
+    def anchor(rng, n):
+        calls.append(n)
+        obs = mx.zeros((n, *game.observation_shape))
+        policy = mx.ones((n, game.num_actions)) / game.num_actions
+        return obs, policy, mx.zeros(n), mx.ones(n), mx.zeros(n)
+
+    run_training(tmp_path, "--anchor-fraction", "0.25", anchor=anchor)
+    assert calls and set(calls) == {4}  # A quarter of the 16-sample batches.
+    with pytest.raises(ValueError, match="anchor"):
+        run_training(tmp_path / "none", "--anchor-fraction", "0.25")
