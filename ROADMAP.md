@@ -415,7 +415,22 @@ Search adds a lot: 128 simulations take the score against 1600 from 0.09 to 0.55
 
 Many games are drawn although the network is ahead. Against 1320, Gumbel with 32 simulations drew 49 of 100 games by threefold repetition (46 wins by mate) in a check run made before Stockfish was given the move history; the draws come from the network repeating moves, not from Stockfish. The pretraining positions all have zero repetitions, so the network has never seen a repeated position and cannot tell that shuffling back and forth throws the win away. Self-play, which reaches repetitions, should fix this.
 
-Next: seed chess self-play with these weights.
+#### Self-play from the ChessBench weights
+
+On December 9, 2026, chess self-play started from these weights. `examples/train_chess.py` calls the shared training loop with `--init-weights checkpoints/chess-chessbench.safetensors`. It uses 256 parallel games, 32 Gumbel simulations, a 100k-sample buffer and a constant learning rate of 5e-4. Each sample takes about 24 KB, most of it the 4,672-move policy target, so the buffer holds 2.4 GB. Every evaluation plays Stockfish 1600 (100 ms per move) and the starting weights with 32-simulation search, from paired random openings.
+
+- **How self-play games end.** Played without training, 497 games from the starting weights averaged 156 plies (median 147). 195 ended in mate, 103 by threefold repetition, 96 by the 50-move rule and 103 by stalemate or insufficient material.
+- **Waiting for a full buffer.** In a 3-minute trial, training began as soon as one batch of samples existed. Those first samples come from the shortest games. With search, the score fell from 0.38 to 0.00 against Stockfish and from 0.50 to 0.25 against the starting weights, on only 8 games each. Training now waits for 50,000 samples (`--min-buffer`).
+- **A 30-minute trial.** With the 50,000-sample wait, 32 games per evaluation and 3,224 self-play games (2.6 games per second of self-play), the scores stayed level, within their noise of about ±0.08:
+
+| Minutes | Policy vs SF 1600 | Search vs SF 1600 | Policy vs start + search | Search vs start + search |
+|---:|---:|---:|---:|---:|
+| 0 | 0.05 | 0.36 | 0.17 | 0.50 |
+| 8.7 | 0.08 | 0.47 | 0.22 | 0.47 |
+| 19.4 | 0.05 | 0.25 | 0.16 | 0.39 |
+| 29.5 | 0.11 | 0.31 | 0.17 | 0.48 |
+
+Next: an 8-hour run (`examples/train_chess.py --minutes 480`, 64 games per evaluation), which should show whether self-play adds strength at this scale.
 
 #### Chess rules on the GPU
 

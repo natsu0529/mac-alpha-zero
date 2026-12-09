@@ -179,3 +179,14 @@ def test_learning_rate_decay_survives_resume(tmp_path):
     assert resumed["lr_schedule"] == counters["lr_schedule"]
     assert 0 < resumed_log[-1]["learning_rate"] < log[-1]["learning_rate"]
     assert resumed_log[-1]["learning_rate"] <= 0.002 * 0.5 ** (log[-1]["minutes"] / 0.05) + 1e-9
+
+
+def test_training_run_starts_from_init_weights(tmp_path):
+    start = AlphaZeroNet(game.observation_shape, game.num_actions, 8, 1)
+    start.save_weights(str(tmp_path / "start.safetensors"))
+    run_training(tmp_path, "--init-weights", str(tmp_path / "start.safetensors"), "--minutes", "0")
+    saved = mx.load(str(tmp_path / "net.safetensors"))
+    for name, value in mx.load(str(tmp_path / "start.safetensors")).items():
+        np.testing.assert_array_equal(np.array(saved[name]), np.array(value))
+    with pytest.raises(ValueError, match="--init-weights"):
+        run_training(tmp_path, "--resume", "--init-weights", str(tmp_path / "start.safetensors"))

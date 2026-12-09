@@ -48,6 +48,11 @@ def add_arguments(parser: argparse.ArgumentParser, **defaults) -> None:
     )
     parser.add_argument("--buffer", type=int, default=200_000)
     parser.add_argument(
+        "--min-buffer",
+        type=int,
+        help="samples to collect before training starts (default: one batch)",
+    )
+    parser.add_argument(
         "--symmetries",
         action=argparse.BooleanOptionalAction,
         default=False,
@@ -69,6 +74,10 @@ def add_arguments(parser: argparse.ArgumentParser, **defaults) -> None:
     )
     parser.add_argument(
         "--resume", action="store_true", help="continue from the state next to --checkpoint"
+    )
+    parser.add_argument(
+        "--init-weights",
+        help="start a new run from these network weights instead of random ones",
     )
     parser.set_defaults(**defaults)
 
@@ -117,6 +126,9 @@ def run(game: BatchedGame, args: argparse.Namespace, opponents: Opponents | None
     buffer = ReplayBuffer(args.buffer, symmetries() if symmetries else None)
     counters = {"iteration": 0, "seconds": 0.0, "games": 0, "loss": float("nan")}
     schedule = {"initial": args.learning_rate, "half_life_minutes": args.lr_half_life_minutes}
+    init_weights = args.init_weights
+    if args.resume and init_weights:
+        raise ValueError("--init-weights starts a new run; it cannot be combined with --resume")
     if args.resume:
         net.load_weights(str(weights))
         saved = dict(mx.load(str(optimizer_path)))
@@ -135,6 +147,10 @@ def run(game: BatchedGame, args: argparse.Namespace, opponents: Opponents | None
         print(f"resumed {weights} at iteration {counters['iteration']} (step {scalars['step']})")
     elif counters_path.exists():
         raise SystemExit(f"{counters_path} exists: pass --resume or choose another --checkpoint")
+    else:
+        if init_weights:
+            net.load_weights(init_weights)
+            print(f"starting from {init_weights}")
     counters["lr_schedule"] = schedule
     mx.eval(net.parameters(), optimizer.state)
 
@@ -236,7 +252,7 @@ def run(game: BatchedGame, args: argparse.Namespace, opponents: Opponents | None
             for _ in range(args.steps_per_iteration):
                 buffer.add(*selfplay.step(self_play_actor))
             selfplay_seconds += time.perf_counter() - start
-            if buffer.size >= args.batch_size:
+            if buffer.size >= max(args.batch_size, args.min_buffer or 0):
                 if schedule["half_life_minutes"] is not None:
                     elapsed_minutes = counters["seconds"] / 60
                     optimizer.learning_rate = schedule["initial"] * 0.5 ** (
