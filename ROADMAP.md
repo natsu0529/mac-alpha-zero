@@ -12,6 +12,27 @@ The claim we want to be able to make, with numbers: **"Train a strong game-playi
 - 19×19 Go and shogi. Too heavy to train meaningfully on a 24 GB laptop.
 - Supporting CUDA. Other libraries already cover that.
 
+### Research repository and product (decided December 10, 2026)
+
+This repository is the research repository: reference implementations, experiments and A/B comparisons. The product will be a separate C++ repository. It ports only what wins here and uses this repository as its correctness oracle: same positions, same results.
+
+The target for both is **the strongest agent after one night of training on one Mac**:
+
+- **Budget.** 8 hours of training on the reference machine (Apple M5, 24 GB). Every training step counts, supervised pretraining included. Downloading and converting data does not.
+- **Data.** External data is allowed if anyone can download it under an open licence, such as the Lichess database (CC0) and ChessBench (CC BY 4.0).
+- **Inference.** The trained agent must also play on a 16 GB Mac.
+- **Score.** Strength against Stockfish Elo levels. Runs on other Macs are reported with the chip name.
+
+Starting from rules alone was ruled out. 8 hours of self-play is about 50,000 chess games on the M5, against AlphaZero's 44 million, so the result would be too weak to show which ideas help. The first number to beat is 480 minutes of ChessBench pretraining. With 128-simulation Gumbel search, it scores 0.550 against Stockfish 1600 ([How well the ChessBench weights play](#how-well-the-chessbench-weights-play)). The self-play runs from those weights come on top of that night, so they are 16-hour results under this rule.
+
+The first port is in `../mlx-alpha-zero` (December 10, 2026). Every module matches this repository's results, and it is no faster yet. One 32-simulation Gumbel search over 256 chess games takes 622 ms in C++ and 630 ms in Python. About 40% of that is the network: 33 evaluations at about 8 ms each. The rest is tree work and rules on the GPU, so speed has to come from changing that work, not from leaving Python. A phase-by-phase profile is in `../mlx-alpha-zero/README.md`. The network is 62–65% of a search. MLX convolutions on 8×8 boards run at 1.1–1.8 TFLOPS, against 6 TFLOPS for large matmuls, so a transformer, or a convolution kernel built for 8×8 boards, is the first thing to test.
+
+Speedups in the C++ port (December 10, 2026): running the network through MPSGraph in float16 (2.2 ms per 256 positions, against 7.2 ms in MLX), a Metal kernel for the Gumbel root action and 32 GPU threads per tree in the descent took a 32-simulation search over 256 positions from 311 ms to 120 ms. Chess self-play went from 1.75 to 5.91 games per second (one 3-minute run each). The search results are unchanged. The Gumbel root action, not the descent, was the second largest cost; the same kernel would help `gumbel.py` here.
+
+Training through MPSGraph and network size (December 11, 2026): with gradients from MPSGraph (float16 activations, BatchNorm in float32) and the next batch's pages read ahead, the C++ port trains 64×6 at 24.6 steps of 512 positions per second, and 60 minutes of ChessBench pretraining reach 0.4125 held-out move accuracy. Self-play runs at 9.97 games per second on a quiet machine. At equal time 64×6 beat 96×10 and 128×6: 0.328 against Stockfish 1600 with 64 simulations, against 0.207 and 0.152 with 32 (128 games each, one run). Details in `../mlx-alpha-zero/README.md`.
+
+The first overnight run of the C++ port (December 12, 2026): 6 hours of ChessBench pretraining and 2 hours of anchored self-play for 64×6 scored 0.801 against Stockfish 1600 and 0.477 against Stockfish 2000 with 128 simulations (128 games each, one run), against 0.550 for the 8 hours of pretraining above. The pretrained weights alone scored 0.559, so the self-play phase added 0.24 in two hours.
+
 ## Design principles
 
 - **Game-agnostic core, per-game weights.** The core holds search, self-play, the replay buffer, losses, and evaluation. Each game supplies its own rules (batched state transition + legal-move mask), observation encoding, network config, and trained weights.
@@ -466,7 +487,24 @@ With the anchor, the network moves only slightly away from Stockfish's labels an
 
 A 128-game match played in the same process right after the held-out evaluation failed with `[metal::malloc] Resource limit (499000) exceeded`. Clearing the cache did not help. The same match on its own, and the training loop's evaluations, ran fine. This was not investigated further.
 
-Next: an 8-hour run with `--anchor-fraction 0.5` (`checkpoints/chess-anchor.safetensors`, weights kept at each evaluation), started on December 9, 2026.
+**The anchored 8-hour run held its gain.** `examples/train_chess.py --anchor-fraction 0.5 --minutes 480` (`checkpoints/chess-anchor.safetensors`, weights kept at each evaluation) ran from December 9, 2026. It played 56,716 self-play games, 2.93 games per second of self-play. No Stockfish process exited. Each evaluation is 64 games, so each score has a standard error of about ±0.06:
+
+| Minutes | Policy vs SF 1600 | Search vs SF 1600 | Policy vs start + search | Search vs start + search |
+|---:|---:|---:|---:|---:|
+| 0 | 0.12 | 0.32 | 0.17 | 0.50 |
+| 50 | 0.11 | 0.38 | 0.30 | 0.62 |
+| 101 | 0.12 | 0.49 | 0.18 | 0.68 |
+| 148 | 0.14 | 0.37 | 0.22 | 0.62 |
+| 201 | 0.09 | 0.42 | 0.20 | 0.57 |
+| 247 | 0.10 | 0.43 | 0.19 | 0.53 |
+| 293 | 0.09 | 0.34 | 0.19 | 0.61 |
+| 338 | 0.12 | 0.51 | 0.20 | 0.54 |
+| 383 | 0.10 | 0.49 | 0.26 | 0.55 |
+| 427 | 0.12 | 0.43 | 0.13 | 0.63 |
+| 468 | 0.10 | 0.48 | 0.19 | 0.62 |
+| 480 | 0.07 | 0.51 | 0.22 | 0.52 |
+
+Over the eight evaluations from minute 200 on, search scored 0.45 on average against Stockfish 1600 (0.32 at the start) and 0.57 against the starting weights. Most of the gain came in the first 100 minutes; after that the scores stayed level within their noise. The anchor removed the decline of the plain run, but more self-play time did not keep adding strength.
 
 #### Chess rules on the GPU
 

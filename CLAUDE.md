@@ -2,6 +2,8 @@
 
 Game-agnostic batched MCTS and Gumbel AlphaZero–style self-play training on MLX for Apple Silicon. The plan and milestones are in ROADMAP.md; keep it current when scope or measurements change.
 
+This is the research repository. The product is a separate C++ port that uses this repository as its correctness oracle, with the target "strongest agent after one night (8 hours, pretraining included) of training on an M5 with 24 GB, playable on a 16 GB Mac" (ROADMAP.md, "Research repository and product").
+
 ## Commands
 
 ```sh
