@@ -12,6 +12,27 @@ The claim we want to be able to make, with numbers: **"Train a strong game-playi
 - 19×19 Go and shogi. Too heavy to train meaningfully on a 24 GB laptop.
 - Supporting CUDA. Other libraries already cover that.
 
+### Research repository and product (decided December 10, 2026)
+
+This repository is the research repository: reference implementations, experiments and A/B comparisons. The product will be a separate C++ repository. It ports only what wins here and uses this repository as its correctness oracle: same positions, same results.
+
+The target for both is **the strongest agent after one night of training on one Mac**:
+
+- **Budget.** 8 hours of training on the reference machine (Apple M5, 24 GB). Every training step counts, supervised pretraining included. Downloading and converting data does not.
+- **Data.** External data is allowed if anyone can download it under an open licence, such as the Lichess database (CC0) and ChessBench (CC BY 4.0).
+- **Inference.** The trained agent must also play on a 16 GB Mac.
+- **Score.** Strength against Stockfish Elo levels. Runs on other Macs are reported with the chip name.
+
+Starting from rules alone was ruled out. 8 hours of self-play is about 50,000 chess games on the M5, against AlphaZero's 44 million, so the result would be too weak to show which ideas help. The first number to beat is 480 minutes of ChessBench pretraining. With 128-simulation Gumbel search, it scores 0.550 against Stockfish 1600 ([How well the ChessBench weights play](#how-well-the-chessbench-weights-play)). The self-play runs from those weights come on top of that night, so they are 16-hour results under this rule.
+
+The first port is in `../mlx-alpha-zero` (December 10, 2026). Every module matches this repository's results, and it is no faster yet. One 32-simulation Gumbel search over 256 chess games takes 622 ms in C++ and 630 ms in Python. About 40% of that is the network: 33 evaluations at about 8 ms each. The rest is tree work and rules on the GPU, so speed has to come from changing that work, not from leaving Python. A phase-by-phase profile is in `../mlx-alpha-zero/README.md`. The network is 62–65% of a search. MLX convolutions on 8×8 boards run at 1.1–1.8 TFLOPS, against 6 TFLOPS for large matmuls, so a transformer, or a convolution kernel built for 8×8 boards, is the first thing to test.
+
+Speedups in the C++ port (December 10, 2026): running the network through MPSGraph in float16 (2.2 ms per 256 positions, against 7.2 ms in MLX), a Metal kernel for the Gumbel root action and 32 GPU threads per tree in the descent took a 32-simulation search over 256 positions from 311 ms to 120 ms. Chess self-play went from 1.75 to 5.91 games per second (one 3-minute run each). The search results are unchanged. The Gumbel root action, not the descent, was the second largest cost; the same kernel would help `gumbel.py` here.
+
+Training through MPSGraph and network size (December 11, 2026): with gradients from MPSGraph (float16 activations, BatchNorm in float32) and the next batch's pages read ahead, the C++ port trains 64×6 at 24.6 steps of 512 positions per second, and 60 minutes of ChessBench pretraining reach 0.4125 held-out move accuracy. Self-play runs at 9.97 games per second on a quiet machine. At equal time 64×6 beat 96×10 and 128×6: 0.328 against Stockfish 1600 with 64 simulations, against 0.207 and 0.152 with 32 (128 games each, one run). Details in `../mlx-alpha-zero/README.md`.
+
+The first overnight run of the C++ port (December 12, 2026): 6 hours of ChessBench pretraining and 2 hours of anchored self-play for 64×6 scored 0.801 against Stockfish 1600 and 0.477 against Stockfish 2000 with 128 simulations (128 games each, one run), against 0.550 for the 8 hours of pretraining above. The pretrained weights alone scored 0.559, so the self-play phase added 0.24 in two hours.
+
 ## Design principles
 
 - **Game-agnostic core, per-game weights.** The core holds search, self-play, the replay buffer, losses, and evaluation. Each game supplies its own rules (batched state transition + legal-move mask), observation encoding, network config, and trained weights.
@@ -37,6 +58,7 @@ The claim we want to be able to make, with numbers: **"Train a strong game-playi
   - Against mctx on the CPU we lose badly at small batches (a fixed ~0.35 ms of MLX dispatch per simulation step) and win from batch 1,024 up (1.9× at 1,024, 4.1× at 4,096, 5.7× at 16,384).
   - This is without a network. With one, mctx on a Mac has to run inference on the CPU; that comparison is still to be measured.
   - What limits us now: per-step MLX op dispatch at small batches, and whole-array copies when writing node states and statistics at large batches.
+  - Update (2026-12-03): the copies were real. `x[i] = v` copied the whole tree array; `mcts.py` now writes the per-action arrays with `x = x.at[i].add(v)`, which MLX does in place. Connect4 search with kernels is 1.1–1.5× faster than in this table ([Tree writes in place](#tree-writes-in-place)).
 - First end-to-end training run (2026-11-19, `examples/train_connect4.py --minutes 10`, defaults: 256 parallel games, 32 Gumbel simulations, 4 blocks × 64 channels, Metal kernels on). Score is the mean result over 128 games (win 1, draw 0.5), half with each side moving first:
 
   | Training minutes | Self-play games | Policy only vs random | Search vs random | Policy only vs rollout MCTS (100 sims) | Search vs rollout MCTS (100 sims) |
@@ -359,14 +381,189 @@ Status (2026-11-22): the bitboard environment is done and matches the reference 
 ### M2 — Chess (v0.2)
 
 - Move generation validated by perft. Decide between a CPU implementation (Rust/C++, zero-copy into MLX) and a GPU one based on profiling.
-- Supervised pretraining on public data (Lichess database and/or Lc0 training data; check each license before use).
+- Supervised pretraining on public data: [ChessBench](https://github.com/google-deepmind/searchless_chess) (Stockfish 16 labels, CC BY 4.0) or the Lichess database (CC0). Lc0 training data is excluded (ODbL).
 - Self-play fine-tuning with Gumbel search at low simulation counts, plus KataGo-style efficiency tricks (playout cap randomization, auxiliary targets).
 - Evaluation against small Lc0 networks and Stockfish at limited strength.
 - Report separately how much strength comes from pretraining and how much from self-play.
 
 **Headline metric:** Elo gained per M5 GPU-hour, not absolute Elo.
 
-Status (2026-11-27): the single-game reference rules are in `reference/chess.py`. They cover castling, en passant and underpromotion, and end the game by checkmate, stalemate, threefold repetition, the 50-move rule and insufficient material, applying claimable draws automatically. Actions use AlphaZero's 8×8×73 = 4,672 move types, seen from the player to move. Move generation matches the published perft counts for the starting position and positions 2–6 of the Chessprogramming wiki; the tests run depths up to 3 or 4 in a few seconds, and a one-off check matched Kiwipete to depth 4 (4,085,603). Next: profile the reference to choose between CPU and GPU move generation, then build the batched environment against it.
+Status (2026-11-27): the single-game reference rules are in `reference/chess.py`. They cover castling, en passant and underpromotion, and end the game by checkmate, stalemate, threefold repetition, the 50-move rule and insufficient material, applying claimable draws automatically. Actions use AlphaZero's 8×8×73 = 4,672 move types, seen from the player to move. Move generation matches the published perft counts for the starting position and positions 2–6 of the Chessprogramming wiki; the tests run depths up to 3 or 4 in a few seconds, and a one-off check matched Kiwipete to depth 4 (4,085,603).
+
+Status (2026-12-02): the batched environment `games.Chess` runs on the GPU, as decided in [Chess rules on the GPU](#chess-rules-on-the-gpu). Its legal-move masks, terminal values and moves match the reference after every ply of random games from the starting position, the six perft positions and four endgames that reach the 50-move rule, threefold repetition and insufficient material, and they match the published perft counts to depth 3. Next: the tree's per-action arrays, which now take most of the search time (below), then supervised pretraining data.
+
+Status (2026-12-03): the tree's per-action arrays are now updated in place ([Tree writes in place](#tree-writes-in-place)), so chess search with the uniform evaluator is 3–8× faster from batch 64 up and the network is the limit again. Search on chess matches `reference.run_mcts` bit for bit in float64, and the Metal kernels match pure MLX after a sqrt rounding fix. Next: supervised pretraining data, and inference speed for chess-sized networks.
+
+Status (2026-12-06): pretraining data will come from the [Lichess database](https://database.lichess.org/), whose exports are released under CC0. The [Lc0 training data](https://lczero.org/blog/2021/06/the-importance-of-open-data) is under the Open Database License, whose share-alike and notice terms would follow derived data, so it is not used. `chess_data.py` replays PGN games with the reference rules (SAN moves via `reference.chess.san_to_action`) and keeps every position before a move with the move played and the result for the player to move. Games with an illegal or unreadable move are dropped, and a game that goes on past an unclaimed threefold repetition stops there, where the reference rules end it. `examples/prepare_chess_data.py` filters by rating and time control (default: both players 2000+, base + 40 × increment ≥ 180 s) and converts in parallel processes. `examples/pretrain_chess.py` trains on the result and reports held-out move-prediction accuracy and value error. Both ran only on a small synthetic PGN so far, where a 64×6 network trained at about 5,500 positions per second. Next: download a monthly file, convert it, pretrain, and record the numbers.
+
+Status (2026-12-07): pretraining moves to DeepMind's [ChessBench](https://github.com/google-deepmind/searchless_chess) (Ruoss et al., NeurIPS 2024), released under CC BY 4.0: Lichess positions labelled by Stockfish 16 at 50 ms per move, a stronger teacher than the moves humans played, which is why it replaces the Lichess plan above. Weights trained on it must credit it wherever they are published. Its full-move action values (1.1 TB) cannot be used in part: the training shards are globally shuffled, so one shard holds one move of about 16.5 million different positions, and a position's moves are spread over all 2,148 shards. Instead `examples/prepare_chessbench.py` fetches, with HTTP range requests, the first 40 million records of `behavioral_cloning` (Stockfish's move) and of `state_value` (win probability), each a random sample of 530 million positions, about 5 GB in all. `chessbench.py` reads the bag files and decodes their Apache Beam records without a Beam dependency; on the three test files its states match `reference.from_fen` and its moves match `uci_to_action` for every position, at about 2.5 µs per record. Positions the reference rules count as drawn (insufficient material, 50-move rule) are dropped (6 of 62,561 test positions). Two differences from self-play states remain: repetition counts are unknown (set to 0), and FENs from python-chess list an en passant square only when a capture is legal, while the reference rules set it after every double step. `pretrain_chess.py` now takes several files, each filling an equal share of every batch and training the head it has targets for, so the move and value files train one network. Converting the 80 million records took about 4 minutes and gave 2.9 GB per file. A 3-minute run of `scripts/pretrain_chessbench.sh` on them trained a 64×6 network at about 3,450 positions per second (peak memory 4.4 GB) and reached 13% move accuracy and a value MSE of 0.10 on 16,384 test positions of each kind, so 8 hours covers each file about 1.2 times. Next: an overnight run (`scripts/pretrain_chessbench.sh`) and its held-out numbers.
+
+Status (2026-12-07, overnight run): `scripts/pretrain_chessbench.sh 480` trained the 64×6 network for 8 hours on the 40 + 40 million positions above: 229,939 steps of 512, 117.7 million positions (4,090 per second, each file seen about 1.5 times). On 16,384 test positions of each kind (`checkpoints/chess-chessbench.log.jsonl`):
+
+| Minutes | Move accuracy | Policy loss | Value MSE |
+|---:|---:|---:|---:|
+| 0 | 7.1% | 8.45 | 0.300 |
+| 15 | 28.7% | 2.75 | 0.081 |
+| 60 | 35.5% | 2.30 | 0.061 |
+| 120 | 38.3% | 2.10 | 0.049 |
+| 240 | 41.3% | 1.94 | 0.041 |
+| 360 | 43.2% | 1.86 | 0.038 |
+| 480 | 44.0% | 1.83 | 0.037 |
+
+Move accuracy is the share of positions where the network's most likely legal move is Stockfish's move. It levelled off at about 44% in the last 80 minutes, while the learning rate went to zero; the value error kept falling slowly. 
+
+#### How well the ChessBench weights play
+
+On December 7, 2026, we measured `checkpoints/chess-chessbench.safetensors` (64 channels × 6 blocks, after the 480-minute run) in two ways on the M5.
+
+Move quality (`benchmarks/chessbench_moves.py`): 4,096 random positions from ChessBench's `action_value` test file, which gives Stockfish 16's win probability after every legal move. Accuracy is the share of positions where the agent's move has the highest win probability, regret the mean win probability lost against the best move, and blunders the share of moves that lose at least 0.2.
+
+| Agent | Accuracy | Regret | Blunders | Seconds |
+|---|---:|---:|---:|---:|
+| Policy only (most likely legal move) | 45.0% | 0.0369 | 4.3% | — |
+| Gumbel search, 32 simulations | 50.3% | 0.0215 | 1.6% | 5.9 |
+| Gumbel search, 128 simulations | 52.1% | 0.0178 | 1.0% | 26.6 |
+
+Games against Stockfish 19 (`benchmarks/stockfish_match.py`, Homebrew build): `UCI_LimitStrength` at three `UCI_Elo` levels, 100 ms per move, one thread and 16 MB hash per process. Each cell is 100 games: 50 openings of 4 random plies, each played once with each colour. Stockfish gets the start position and every move since, so it knows the game's history. Score counts a draw as half a win; performance is `level + 400 log10(score / (1 - score))`.
+
+| Agent | vs 1320 | vs 1600 | vs 2000 |
+|---|---|---|---|
+| Policy only | 0.360 (13-46-41), 1220 | 0.090 (2-14-84), 1198 | 0.045 (1-7-92), 1469 |
+| Gumbel, 32 simulations | 0.685 (47-43-10), 1455 | 0.310 (10-42-48), 1461 | 0.150 (2-26-72), 1699 |
+| Gumbel, 128 simulations | 0.770 (58-38-4), 1530 | 0.550 (29-52-19), 1635 | 0.330 (9-48-43), 1877 |
+
+Search adds a lot: 128 simulations take the score against 1600 from 0.09 to 0.55. The performance ratings disagree across levels by up to about 350 points, so read them as a range, not a rating: Stockfish's `UCI_Elo` is calibrated at longer time controls, and 100 games give a standard error of about ±0.04 in score. A fair summary is that Gumbel with 128 simulations plays roughly even with Stockfish limited to 1600.
+
+Many games are drawn although the network is ahead. Against 1320, Gumbel with 32 simulations drew 49 of 100 games by threefold repetition (46 wins by mate) in a check run made before Stockfish was given the move history; the draws come from the network repeating moves, not from Stockfish. The pretraining positions all have zero repetitions, so the network has never seen a repeated position and cannot tell that shuffling back and forth throws the win away. Self-play, which reaches repetitions, should fix this.
+
+#### Self-play from the ChessBench weights
+
+On December 9, 2026, chess self-play started from these weights. `examples/train_chess.py` calls the shared training loop with `--init-weights checkpoints/chess-chessbench.safetensors`. It uses 256 parallel games, 32 Gumbel simulations, a 100k-sample buffer and a constant learning rate of 5e-4. Each sample takes about 24 KB, most of it the 4,672-move policy target, so the buffer holds 2.4 GB. Every evaluation plays Stockfish 1600 (100 ms per move) and the starting weights with 32-simulation search, from paired random openings.
+
+- **How self-play games end.** Played without training, 497 games from the starting weights averaged 156 plies (median 147). 195 ended in mate, 103 by threefold repetition, 96 by the 50-move rule and 103 by stalemate or insufficient material.
+- **Waiting for a full buffer.** In a 3-minute trial, training began as soon as one batch of samples existed. Those first samples come from the shortest games. With search, the score fell from 0.38 to 0.00 against Stockfish and from 0.50 to 0.25 against the starting weights, on only 8 games each. Training now waits for 50,000 samples (`--min-buffer`).
+- **A 30-minute trial.** With the 50,000-sample wait, 32 games per evaluation and 3,224 self-play games (2.6 games per second of self-play), the scores stayed level, within their noise of about ±0.08:
+
+| Minutes | Policy vs SF 1600 | Search vs SF 1600 | Policy vs start + search | Search vs start + search |
+|---:|---:|---:|---:|---:|
+| 0 | 0.05 | 0.36 | 0.17 | 0.50 |
+| 8.7 | 0.08 | 0.47 | 0.22 | 0.47 |
+| 19.4 | 0.05 | 0.25 | 0.16 | 0.39 |
+| 29.5 | 0.11 | 0.31 | 0.17 | 0.48 |
+
+**The 8-hour run lost strength.** `examples/train_chess.py --minutes 480`, with 64 games per evaluation, played 50,169 self-play games in 421 training minutes. With search, its score fell from 0.32 to about 0.15 against Stockfish 1600, and from 0.50 to 0.29–0.40 against the starting weights. The run stopped at about 470 minutes, when a Stockfish process exited during an evaluation. It left no crash report and no message, so the cause is unknown. `Engine` now restarts a dead process once for that search and prints the position to stderr.
+
+| Minutes | Policy vs SF 1600 | Search vs SF 1600 | Policy vs start + search | Search vs start + search |
+|---:|---:|---:|---:|---:|
+| 0 | 0.04 | 0.32 | 0.17 | 0.50 |
+| 46 | 0.09 | 0.38 | 0.18 | 0.45 |
+| 140 | 0.07 | 0.22 | 0.17 | 0.38 |
+| 234 | 0.10 | 0.30 | 0.20 | 0.41 |
+| 374 | 0.10 | 0.15 | 0.14 | 0.29 |
+| 421 | 0.05 | 0.16 | 0.18 | 0.40 |
+
+On 16,384 held-out ChessBench positions of each kind, the network drifted away from Stockfish:
+
+- Move accuracy fell from 43.1% to 33.0%, and policy loss rose from 1.85 to 3.02.
+- Value MSE rose from 0.038 to 0.097. The value's correlation with Stockfish's win probability fell from 0.94 to 0.82.
+
+The self-play targets explain the drift:
+
+- **Policy targets.** The 32-simulation improved policies are sharp: their largest probability averages 0.68. The trained network fitted them, cutting its cross-entropy to them from 2.25 to 1.24.
+- **Value targets.** Game outcomes from this level of play are noisy, so the value head lost its link to Stockfish's evaluation.
+- **The loop.** Worse values make worse search, and worse search makes worse policy targets.
+
+**Anchoring to ChessBench.** `--anchor-fraction` takes a share of every training batch from supervised data instead of the replay buffer. `examples/train_chess.py` draws it in equal parts from the first 5 million ChessBench move records and the first 5 million value records. Move records train only the policy head, and value records only the value head, through per-sample loss weights in `train.loss_fn`.
+
+We compared two 45-minute runs from the same weights, one with half of each batch from ChessBench and one without. After training, each network played 128 games against the starting weights, both sides searching with 32 simulations, from 64 random 4-ply openings played with both colours:
+
+| Anchor | Self-play games | Move accuracy | Policy loss | Value MSE | Score vs start weights |
+|---|---:|---:|---:|---:|---:|
+| none (starting weights) | — | 43.1% | 1.85 | 0.038 | 0.500 |
+| no anchor | 4,432 | 37.2% | 2.49 | 0.076 | 0.441 (27-59-42) |
+| half of each batch | 5,121 | 41.5% | 1.96 | 0.052 | **0.605** (54-47-27) |
+
+With the anchor, the network moves only slightly away from Stockfish's labels and beats its starting weights. 0.605 is about +74 Elo, and 128 games put the standard error near ±0.04. Without the anchor, both the test metrics and the score get worse within 45 minutes.
+
+A 128-game match played in the same process right after the held-out evaluation failed with `[metal::malloc] Resource limit (499000) exceeded`. Clearing the cache did not help. The same match on its own, and the training loop's evaluations, ran fine. This was not investigated further.
+
+**The anchored 8-hour run held its gain.** `examples/train_chess.py --anchor-fraction 0.5 --minutes 480` (`checkpoints/chess-anchor.safetensors`, weights kept at each evaluation) ran from December 9, 2026. It played 56,716 self-play games, 2.93 games per second of self-play. No Stockfish process exited. Each evaluation is 64 games, so each score has a standard error of about ±0.06:
+
+| Minutes | Policy vs SF 1600 | Search vs SF 1600 | Policy vs start + search | Search vs start + search |
+|---:|---:|---:|---:|---:|
+| 0 | 0.12 | 0.32 | 0.17 | 0.50 |
+| 50 | 0.11 | 0.38 | 0.30 | 0.62 |
+| 101 | 0.12 | 0.49 | 0.18 | 0.68 |
+| 148 | 0.14 | 0.37 | 0.22 | 0.62 |
+| 201 | 0.09 | 0.42 | 0.20 | 0.57 |
+| 247 | 0.10 | 0.43 | 0.19 | 0.53 |
+| 293 | 0.09 | 0.34 | 0.19 | 0.61 |
+| 338 | 0.12 | 0.51 | 0.20 | 0.54 |
+| 383 | 0.10 | 0.49 | 0.26 | 0.55 |
+| 427 | 0.12 | 0.43 | 0.13 | 0.63 |
+| 468 | 0.10 | 0.48 | 0.19 | 0.62 |
+| 480 | 0.07 | 0.51 | 0.22 | 0.52 |
+
+Over the eight evaluations from minute 200 on, search scored 0.45 on average against Stockfish 1600 (0.32 at the start) and 0.57 against the starting weights. Most of the gain came in the first 100 minutes; after that the scores stayed level within their noise. The anchor removed the decline of the plain run, but more self-play time did not keep adding strength.
+
+#### Chess rules on the GPU
+
+On December 2, 2026, we timed the reference rules and two vectorized implementations on the M5 (24 GB, macOS 26.6.2, MLX 0.32.4, on AC power). Each game first played 20 random plies, then every game played its first legal action for 20 timed plies, best of 3 (`benchmarks/chess_rules_speed.py`). Positions per second, each with a legal-move mask, a terminal check and a move:
+
+| Batch | Reference (Python, one core) | pgx 2.6.0 (JAX 0.12.1, CPU) | `games.Chess` (Metal, one thread per game) |
+|---:|---:|---:|---:|
+| 1 | 3,745 | 6,567 | 1,584 |
+| 64 | 3,680 | 26,999 | 118,299 |
+| 256 | — | 32,907 | 546,544 |
+| 1,024 | — | 24,049 | 1,543,467 |
+| 4,096 | — | 25,211 | 2,574,889 |
+
+- **Decision: GPU.** One Metal thread per game runs the reference's algorithm (pseudo-legal moves, then a check that the own king is not attacked) on bitboards held in registers. It is 17× faster than pgx at batch 256 and 64× at 1,024. A native CPU generator would add a compiled extension to a package that has none, and the search would wait for it on every simulation step. The tests run in CI, whose runner exposes Metal.
+- **Bitboards mattered.** A first kernel on the 64-square board, copying it for every move it checked, computed 70,110 legal-move masks per second at batch 256 and 284,855 at 1,024 (masks alone, on the same positions each repeat). Keeping the pieces in 64-bit registers made it 5× and 8× faster on the same measurement.
+- **Batch 1 is slower than Python.** Each kernel call costs about 0.5 ms of dispatch and synchronization, so the reference is faster for single positions.
+
+Within a search the rules are a small share. PUCT search (`mcts.search`) from the starting position with Metal kernels, 32 simulations, best of 3 (`benchmarks/search_speed.py --game chess`), in simulations per second:
+
+| Batch | Uniform evaluator | Random 64×4 ResNet | Random 128×10 ResNet |
+|---:|---:|---:|---:|
+| 1 | 1,375 | 550 | — |
+| 64 | 26,263 | 17,236 | 3,911 |
+| 256 | 35,106 | 20,778 | 4,169 |
+| 1,024 | 36,698 | 18,507 | 3,476 |
+
+- With the uniform evaluator at batch 256 and a synchronization after each part, a simulation took 8.8 ms (7.3 ms without). Legal masks, terminal checks and gathering the leaf states took 0.8 ms of it, the descent kernel 0.9 ms, and the backup 0.2 ms. Adding the node (which includes the move) took 2.7 ms and storing priors and legal masks 4.3 ms. Both write into `(batch, nodes, 4,672)` arrays. We suspect MLX copies the whole array on each of these updates but have not confirmed it. For Connect4's 7 actions this cost was invisible.
+- On its own, a 128×10 network evaluated 3,700–4,600 positions per second at these batches, so it caps search near 4,000 simulations per second. A 64×4 network evaluated 28,000–42,000.
+- So the next speedups for chess come from the tree's per-action storage and from the network, not from the rules.
+
+#### Tree writes in place
+
+On December 3, 2026, we confirmed the copies (same machine and settings). In MLX, `x[i] = v` built a new array: writing one `(256, 4,672)` slice into a `(256, 33, 4,672)` float32 array took 2.2 ms, while `x = x.at[i].add(v)` took 0.3 ms because MLX reuses the buffer when nothing else holds it. `mcts.py` now:
+
+- writes `prior`, `legal` and `children` with `.at[...].add`. Every slot it writes still holds its initial value (0, or -1 for children), so adding is the same as assigning;
+- evaluates the descent kernel's output before those writes, since the pending kernel otherwise still holds the old arrays and blocks the in-place update. The end-of-simulation `mx.eval` became `mx.async_eval`, so there is still one wait per simulation;
+- fuses the prior normalization's elementwise passes over `(batch, 4,672)` with `mx.compile`.
+
+Chess search, same setup as the table above, in simulations per second:
+
+| Batch | Uniform evaluator (before → after) | Random 64×4 ResNet | Random 128×10 ResNet |
+|---:|---:|---:|---:|
+| 1 | 1,375 → 1,493 | 550 → 888 | — |
+| 64 | 26,368 → 73,695 | 17,236 → 29,128 | 3,911 → 4,679 |
+| 256 | 35,625 → 187,053 | 20,778 → 42,264 | 4,169 → 5,077 |
+| 1,024 | 37,404 → 298,071 | 18,507 → 40,966 | 3,476 → 4,528 |
+
+Connect4 search, measured before and after back to back (64 simulations, best of 5; with the network best of 3):
+
+| Batch | Pure MLX | MLX + Metal kernels | Kernels, random 64×4 ResNet |
+|---:|---:|---:|---:|
+| 1 | — | 2,459 → 3,144 | — |
+| 64 | 46,281 → 47,697 | 185,192 → 201,218 | 52,879 → 53,673 |
+| 1,024 | 685,189 → 795,067 | 2,320,081 → 2,642,714 | 82,205 → 83,003 |
+| 4,096 | 1,969,831 → 2,541,521 | 4,320,464 → 6,112,696 | — |
+| 16,384 | — | 5,093,698 → 7,421,605 | — |
+
+- With the 64×4 network at batch 1,024, a chess simulation takes 25 ms, of which the tree and rules take about 3.4 ms. The network's trunk dominates; its 4,672-way policy layer is small next to the convolutions.
+- A new chess test caught the descent kernel disagreeing with pure MLX on near-ties: Metal's default `sqrt` is not correctly rounded. With `metal::precise::sqrt` the two paths agree on 131 random positions at 100 and 200 simulations; with the fast one, 4–6 of them differed.
 
 ### M3 — 9×9 Go (v0.3)
 
@@ -397,6 +594,6 @@ Do not start a new game until the previous one trains end to end.
 |---|---|
 | Fused Metal kernel doesn't beat baselines | M0 go/no-go before any training work |
 | Network inference, not search, dominates time | Profile early; tune batch size and network size before writing more kernels |
-| Chess move generation is too branchy for the GPU | Run it on the CPU and use unified memory |
+| Chess move generation is too branchy for the GPU | Measured: one Metal thread per game on bitboards is fast enough ([Chess rules on the GPU](#chess-rules-on-the-gpu)) |
 | 24 GB limits batch × tree size | Measure peak memory in M0; offload heavy pretraining to Colab if needed |
 | Scope creep across three games | Strictly sequential milestones |

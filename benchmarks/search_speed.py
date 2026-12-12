@@ -1,4 +1,4 @@
-"""Search speed on Connect4: simulations per second by batch size.
+"""Search speed: simulations per second by batch size, on Connect4 unless `--game chess`.
 
     uv run python benchmarks/search_speed.py --backend mlx
     uv run python benchmarks/search_speed.py --backend metal
@@ -15,20 +15,27 @@ The mctx baseline (JAX on the CPU, pgx Connect4) uses mctx's own PUCT formula an
 normalization, so it does the same kind of work but does not build identical trees. Its
 network has the same layers as ours, with batch norm folded into a per-channel scale and
 shift as in inference.
+
+`--game chess` searches from the chess starting position with `games.Chess`, for the MLX
+backends only:
+
+    uv run python benchmarks/search_speed.py --backend metal --game chess --network 64x4
 """
 
 import argparse
 import time
 
 
-def mlx_runner(batch: int, sims: int, network: tuple[int, int] | None, **search_kwargs):
+def mlx_runner(
+    batch: int, sims: int, network: tuple[int, int] | None, game: str = "connect4", **search_kwargs
+):
     import mlx.core as mx
 
     from mac_alpha_zero import games
     from mac_alpha_zero.mcts import search
     from mac_alpha_zero.network import AlphaZeroNet, network_evaluator
 
-    game = games.Connect4()
+    game = games.Chess() if game == "chess" else games.Connect4()
     root = game.init(batch)
 
     if network is None:
@@ -49,8 +56,8 @@ def mlx_runner(batch: int, sims: int, network: tuple[int, int] | None, **search_
     return run
 
 
-def metal_runner(batch: int, sims: int, network: tuple[int, int] | None):
-    return mlx_runner(batch, sims, network, use_kernels=True)
+def metal_runner(batch: int, sims: int, network: tuple[int, int] | None, game: str = "connect4"):
+    return mlx_runner(batch, sims, network, game, use_kernels=True)
 
 
 def _jax_resnet(channels: int, num_blocks: int, num_actions: int):
@@ -110,7 +117,9 @@ def _jax_resnet(channels: int, num_blocks: int, num_actions: int):
     return apply
 
 
-def mctx_runner(batch: int, sims: int, network: tuple[int, int] | None):
+def mctx_runner(batch: int, sims: int, network: tuple[int, int] | None, game: str = "connect4"):
+    if game != "connect4":
+        raise SystemExit("the mctx baseline only runs Connect4")
     import jax
     import jax.numpy as jnp
     import mctx
@@ -189,13 +198,17 @@ def main():
         metavar="CHANNELSxBLOCKS",
         help="evaluate leaves with a ResNet of this size, e.g. 64x4",
     )
+    parser.add_argument("--game", choices=["connect4", "chess"], default="connect4")
     args = parser.parse_args()
 
     network = "none" if args.network is None else "{}x{}".format(*args.network)
-    print(f"backend={args.backend} sims={args.sims} network={network} (best of {args.repeats})")
+    print(
+        f"backend={args.backend} sims={args.sims} network={network} game={args.game} "
+        f"(best of {args.repeats})"
+    )
     print(f"{'batch':>6} {'seconds':>9} {'ms/sim step':>12} {'sims/s':>12}")
     for batch in args.batch:
-        run = BACKENDS[args.backend](batch, args.sims, args.network)
+        run = BACKENDS[args.backend](batch, args.sims, args.network, args.game)
         run()  # warm-up: JIT compilation and allocation
         best = float("inf")
         for _ in range(args.repeats):

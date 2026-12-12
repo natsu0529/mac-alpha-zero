@@ -12,3 +12,4 @@ build/
 checkpoints/
 runs/
 third_party/
+data/

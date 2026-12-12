@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import mlx.core as mx
@@ -19,6 +20,12 @@ from mac_alpha_zero.network import AlphaZeroNet, network_evaluator
 from mac_alpha_zero.replay import ReplayBuffer
 from mac_alpha_zero.selfplay import SelfPlay
 from mac_alpha_zero.train import train_step
+
+# Supervised samples mixed into every training batch: given a random generator and a
+# count, (observations, policy targets, values, policy weights, value weights).
+Anchor = Callable[
+    [np.random.Generator, int], tuple[mx.array, mx.array, mx.array, mx.array, mx.array]
+]
 
 # Evaluation opponents by name: the agent, and optionally the positions the games start
 # from (`eval_games // 2` of them, each played with both sides to move).
@@ -48,6 +55,17 @@ def add_arguments(parser: argparse.ArgumentParser, **defaults) -> None:
     )
     parser.add_argument("--buffer", type=int, default=200_000)
     parser.add_argument(
+        "--anchor-fraction",
+        type=float,
+        default=0.0,
+        help="share of every batch taken from the game's supervised anchor data, if any",
+    )
+    parser.add_argument(
+        "--min-buffer",
+        type=int,
+        help="samples to collect before training starts (default: one batch)",
+    )
+    parser.add_argument(
         "--symmetries",
         action=argparse.BooleanOptionalAction,
         default=False,
@@ -70,6 +88,10 @@ def add_arguments(parser: argparse.ArgumentParser, **defaults) -> None:
     parser.add_argument(
         "--resume", action="store_true", help="continue from the state next to --checkpoint"
     )
+    parser.add_argument(
+        "--init-weights",
+        help="start a new run from these network weights instead of random ones",
+    )
     parser.set_defaults(**defaults)
 
 
@@ -84,12 +106,20 @@ def default_opponents(game: BatchedGame, args: argparse.Namespace) -> Opponents:
     }
 
 
-def run(game: BatchedGame, args: argparse.Namespace, opponents: Opponents | None = None) -> None:
+def run(
+    game: BatchedGame,
+    args: argparse.Namespace,
+    opponents: Opponents | None = None,
+    anchor: Anchor | None = None,
+) -> None:
     """Train by Gumbel self-play for `args.minutes`, measuring strength along the way.
 
     Every `args.eval_every` iterations the network plays each of `opponents` (default:
     `default_opponents`) with the raw policy and with search; the scores (win 1, draw
     0.5) are printed and appended to the log, and the training state is saved.
+
+    With `anchor`, `args.anchor_fraction` of every training batch comes from it instead of
+    the replay buffer, which keeps a pretrained network close to its supervised targets.
 
     Files, for `--checkpoint x.safetensors`: the weights, `x.optimizer.safetensors`,
     `x.buffer.npz`, `x.json` (counters) and `x.log.jsonl` (one line per evaluation).
@@ -105,6 +135,9 @@ def run(game: BatchedGame, args: argparse.Namespace, opponents: Opponents | None
     counters_path = weights.with_suffix(".json")
     log_path = weights.with_suffix(".log.jsonl")
 
+    if not 0 <= args.anchor_fraction < 1 or (args.anchor_fraction > 0 and anchor is None):
+        raise ValueError("--anchor-fraction must be in [0, 1) and needs anchor data")
+    anchor_size = round(args.batch_size * args.anchor_fraction)
     if args.lr_half_life_minutes is not None and not (
         math.isfinite(args.lr_half_life_minutes) and args.lr_half_life_minutes > 0
     ):
@@ -117,6 +150,9 @@ def run(game: BatchedGame, args: argparse.Namespace, opponents: Opponents | None
     buffer = ReplayBuffer(args.buffer, symmetries() if symmetries else None)
     counters = {"iteration": 0, "seconds": 0.0, "games": 0, "loss": float("nan")}
     schedule = {"initial": args.learning_rate, "half_life_minutes": args.lr_half_life_minutes}
+    init_weights = args.init_weights
+    if args.resume and init_weights:
+        raise ValueError("--init-weights starts a new run; it cannot be combined with --resume")
     if args.resume:
         net.load_weights(str(weights))
         saved = dict(mx.load(str(optimizer_path)))
@@ -135,6 +171,10 @@ def run(game: BatchedGame, args: argparse.Namespace, opponents: Opponents | None
         print(f"resumed {weights} at iteration {counters['iteration']} (step {scalars['step']})")
     elif counters_path.exists():
         raise SystemExit(f"{counters_path} exists: pass --resume or choose another --checkpoint")
+    else:
+        if init_weights:
+            net.load_weights(init_weights)
+            print(f"starting from {init_weights}")
     counters["lr_schedule"] = schedule
     mx.eval(net.parameters(), optimizer.state)
 
@@ -236,7 +276,7 @@ def run(game: BatchedGame, args: argparse.Namespace, opponents: Opponents | None
             for _ in range(args.steps_per_iteration):
                 buffer.add(*selfplay.step(self_play_actor))
             selfplay_seconds += time.perf_counter() - start
-            if buffer.size >= args.batch_size:
+            if buffer.size >= max(args.batch_size, args.min_buffer or 0):
                 if schedule["half_life_minutes"] is not None:
                     elapsed_minutes = counters["seconds"] / 60
                     optimizer.learning_rate = schedule["initial"] * 0.5 ** (
@@ -244,7 +284,10 @@ def run(game: BatchedGame, args: argparse.Namespace, opponents: Opponents | None
                     )
                 net.train()
                 for _ in range(args.train_steps):
-                    loss = train_step(net, optimizer, *buffer.sample(args.batch_size, rng))
+                    batch = buffer.sample(args.batch_size - anchor_size, rng)
+                    if anchor_size:
+                        batch = _with_anchor(batch, anchor(rng, anchor_size))
+                    loss = train_step(net, optimizer, *batch)
                 counters["loss"] = float(loss)
             counters["seconds"] += time.perf_counter() - start
             counters["games"] += selfplay.games_finished - finished
@@ -262,3 +305,16 @@ def run(game: BatchedGame, args: argparse.Namespace, opponents: Opponents | None
     if selfplay_seconds > 0:
         print(f"Self-play: {selfplay.games_finished / selfplay_seconds:.2f} games/s this run")
     print(f"saved {weights}")
+
+
+def _with_anchor(batch: tuple, extra: tuple) -> tuple:
+    """Self-play samples (both heads trained) followed by weighted anchor samples."""
+    obs, policy, z = batch
+    ones = mx.ones(len(z))
+    return (
+        mx.concatenate([obs, extra[0].astype(obs.dtype)]),
+        mx.concatenate([policy, extra[1].astype(policy.dtype)]),
+        mx.concatenate([z, extra[2].astype(z.dtype)]),
+        mx.concatenate([ones, extra[3]]),
+        mx.concatenate([ones, extra[4]]),
+    )
